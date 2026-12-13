@@ -62,6 +62,8 @@ import {
   SUPPORTED_PACKAGE_MANAGERS
 } from './commands/utils/PackageManager.js';
 import { SLICE_SCRIPTS, verifySliceScriptsInPackageJson } from './commands/utils/sliceScripts.js';
+import { isInteractive, shouldSuppressUpdateNotice } from './commands/utils/tty.js';
+import { failNonInteractive, reportAgenticError } from './commands/utils/DiagnosticReporter.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -93,35 +95,38 @@ async function withNodeEnv(env, fn) {
 
 // Function to run version check for all commands
 async function runWithVersionCheck(commandFunction, ...args) {
+  const wantsJson = process.argv.includes('--json');
   try {
     const globalOpts = program.opts();
-    // Commander stores a negated `--no-version-check` option as `versionCheck`.
-    // Keep the old property check for compatibility with callers that construct
-    // program options directly.
-    const skipVersionCheck = globalOpts.versionCheck === false || globalOpts.noVersionCheck === false;
+    // Never pollute stdout with update notices during --json/--stdout, CI, or non-TTY agent runs.
+    const skipVersionCheck = shouldSuppressUpdateNotice(process.argv, globalOpts);
 
     if (!skipVersionCheck) {
       updateManager.notifyAvailableUpdates().catch(() => {});
     }
 
     const result = await commandFunction(...args);
+    if (result === false) {
+      process.exitCode = 1;
+    }
 
     if (!skipVersionCheck) {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         versionChecker.checkForUpdates(false);
       }, 100);
+      timer.unref?.();
     }
 
     return result;
   } catch (error) {
-    Print.error(`Command execution: ${error.message}`);
     Print.stack(error);
-    // A command that threw must not report success. This used to swallow the
-    // error and return normally, so `slice build` printed a red failure and
-    // still exited 0 — CI read that as a passing build and shipped it.
-    // process.exitCode (not process.exit) lets buffered output flush first.
-    process.exitCode = 1;
-    return false;
+    return reportAgenticError({
+      command: `slice ${process.argv.slice(2).join(' ')}`.trim(),
+      code: 'cli.execution-failed',
+      message: error?.message || String(error),
+      fix: 'Inspect the error above or re-run with SLICE_DEBUG=1 for a stack trace.',
+      json: wantsJson
+    });
   }
 }
 
@@ -182,6 +187,14 @@ sliceClient
   .action(async (name, options) => {
     let projectName = name ? name.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '') : 'my-slice-app';
     if (!options.yes) {
+      if (!isInteractive()) {
+        failNonInteractive({
+          command: 'slice init',
+          reason: 'Interactive project name prompt requires a TTY.',
+          fixCommand: `slice init ${projectName} -y${options.pm ? ` --pm ${options.pm}` : ''}`
+        });
+        return;
+      }
       const answers = await inquirer.prompt([
         {
           type: 'input',
@@ -205,25 +218,38 @@ sliceClient
     }
 
     // Resolve the package manager: --pm flag → detection → interactive prompt.
-    // Detection here has no project root yet (the folder is new), so it relies on
-    // npm_config_user_agent (npx / pnpm dlx / PM scripts) or a single available binary.
     let packageManager = options.pm;
     if (packageManager && !SUPPORTED_PACKAGE_MANAGERS.includes(packageManager)) {
-      Print.error(`Unsupported package manager "${packageManager}". Use one of: ${SUPPORTED_PACKAGE_MANAGERS.join(', ')}`);
+      reportAgenticError({
+        command: 'slice init',
+        code: 'init.unsupported-pm',
+        message: `Unsupported package manager "${packageManager}".`,
+        fix: `Re-run with --pm set to one of: ${SUPPORTED_PACKAGE_MANAGERS.join(', ')}.`
+      });
       return;
     }
     if (packageManager && !isPackageManagerAvailable(packageManager)) {
-      Print.error(`Package manager "${packageManager}" is not available on this system`);
+      reportAgenticError({
+        command: 'slice init',
+        code: 'init.pm-unavailable',
+        message: `Package manager "${packageManager}" is not available on this system.`,
+        fix: `Install "${packageManager}" or re-run with another available --pm.`
+      });
       return;
     }
     if (!packageManager) {
       const detected = detectPackageManager(null);
       if (detected) {
         packageManager = detected.name;
-      } else if (!options.yes) {
+      } else if (!options.yes && isInteractive()) {
         const available = getAvailablePackageManagers();
         if (available.length === 0) {
-          Print.error('No package manager found (pnpm or npm). Install one and retry.');
+          reportAgenticError({
+            command: 'slice init',
+            code: 'init.no-pm',
+            message: 'No supported package manager found (pnpm or npm).',
+            fix: 'Install pnpm or npm and re-run "slice init".'
+          });
           return;
         }
         const { pm } = await inquirer.prompt([
@@ -240,7 +266,12 @@ sliceClient
         const available = getAvailablePackageManagers();
         packageManager = available.includes('pnpm') ? 'pnpm' : available[0];
         if (!packageManager) {
-          Print.error('No package manager found (pnpm or npm). Install one and retry.');
+          reportAgenticError({
+            command: 'slice init',
+            code: 'init.no-pm',
+            message: 'No supported package manager found (pnpm or npm).',
+            fix: 'Install pnpm or npm and re-run "slice init".'
+          });
           return;
         }
       }
@@ -251,8 +282,14 @@ sliceClient
     if (fs.existsSync(projectDir)) {
       const contents = fs.readdirSync(projectDir);
       if (contents.length > 0) {
-        if (options.yes) {
-          Print.error(`Directory "${projectName}" already exists and is not empty. Aborting.`);
+        if (options.yes || !isInteractive()) {
+          reportAgenticError({
+            command: 'slice init',
+            code: 'init.dir-not-empty',
+            file: projectName,
+            message: `Directory "${projectName}" already exists and is not empty.`,
+            fix: `Choose an empty directory name (e.g. "slice init ${projectName}-2 -y") or clean "${projectName}" first.`
+          });
           return;
         }
         const { overwrite } = await inquirer.prompt([
@@ -276,7 +313,7 @@ sliceClient
     process.env.INIT_CWD = projectDir;
 
     await runWithVersionCheck(async () => {
-      await initializeProject({ packageManager });
+      return await initializeProject({ packageManager });
     });
   });
 
@@ -285,8 +322,13 @@ sliceClient
   .command("version")
   .alias("v")
   .description("Show version information and check for updates")
-  .action(async () => {
-    await versionChecker.showVersionInfo();
+  .option("--json", "Print machine-readable JSON")
+  .option("--offline", "Skip registry lookup and report installed versions only")
+  .action(async (options) => {
+    await runWithVersionCheck(async () => {
+      await versionChecker.showVersionInfo(options);
+      return true;
+    });
   });
 
 // BUILD COMMAND
@@ -294,8 +336,6 @@ const buildCommand = sliceClient.command("build")
   .description("Build for production")
   .action(async (options) => {
     await withNodeEnv('production', () => runWithVersionCheck(async () => {
-      // build() reports failure by returning false (degraded files, missing
-      // build dependencies) rather than throwing, so it needs its own exit code.
       const ok = await build(options);
       if (ok === false) process.exitCode = 1;
       return ok;
@@ -306,14 +346,19 @@ buildCommand
   .command("clean")
   .description("Remove all generated bundles")
   .action(async () => {
-    await cleanBundles();
+    await runWithVersionCheck(async () => {
+      return await cleanBundles();
+    });
   });
 
 buildCommand
   .command("info")
   .description("Show information about generated bundles")
-  .action(async () => {
-    await bundleInfo();
+  .option("--json", "Print machine-readable JSON")
+  .action(async (options) => {
+    await runWithVersionCheck(async () => {
+      return await bundleInfo(options);
+    });
   });
 
 buildCommand
@@ -355,6 +400,7 @@ sliceClient
   .option("--compress", "Precompress dist assets (delegated to build)")
   .option("--no-minify", "Disable minification (enabled by default)")
   .option("--no-obfuscate", "Disable obfuscation (enabled by default)")
+  .option("--json", "Print machine-readable JSON (for --check / --dry-run)")
   .action(async (options) => {
     await withNodeEnv('production', () => runWithVersionCheck(async () => {
       const ok = await exportStatic(options);
@@ -406,17 +452,18 @@ componentCommand
     await runWithVersionCheck(async () => {
       const categories = getCategories();
       if (categories.length === 0) {
-        Print.error("No categories found in your project configuration");
-        Print.info("Run 'slice init' to initialize your project first");
-        Print.commandExample("Initialize project", "slice init");
-        return;
+        return reportAgenticError({
+          command: 'slice component create',
+          code: 'config.no-categories',
+          file: 'src/sliceConfig.json',
+          message: 'No component categories found in your project configuration.',
+          fix: 'Run "slice init -y" or declare paths.components in src/sliceConfig.json.'
+        });
       }
 
       let componentName = name;
       let category = options.category;
 
-      // Prompt only for the values not supplied on the command line. Passing both
-      // a name and --category runs fully non-interactively (handy for scripts/agents).
       const prompts = [];
       if (!componentName) {
         prompts.push({
@@ -442,19 +489,26 @@ componentCommand
       }
 
       if (prompts.length > 0) {
+        if (!isInteractive()) {
+          return failNonInteractive({
+            command: 'slice component create',
+            reason: 'Missing required component name or --category in non-interactive mode.',
+            fixCommand: `slice component create ${componentName || '<ComponentName>'} -c ${category || categories[0]}`
+          });
+        }
         const answers = await inquirer.prompt(prompts);
         componentName = componentName ?? answers.componentName;
         category = category ?? answers.category;
       }
 
-      // createComponent validates the name and the category (and reports a clear
-      // error listing valid categories if --category is wrong).
       const result = createComponent(componentName, category);
       if (result) {
         Print.success(`Component '${componentName}' created successfully in category '${category}'`);
         listComponents({ category });
         await syncAgentDocs();
+        return true;
       }
+      return false;
     });
   });
 
@@ -468,8 +522,7 @@ componentCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(() => {
-      listComponents(options);
-      return Promise.resolve();
+      return Promise.resolve(listComponents(options));
     });
   });
 
@@ -484,17 +537,27 @@ componentCommand
     await runWithVersionCheck(async () => {
       const categories = getCategories();
       if (categories.length === 0) {
-        Print.error("No categories available. Check your configuration");
-        Print.info("Run 'slice init' to initialize your project");
-        return;
+        return reportAgenticError({
+          command: 'slice component delete',
+          code: 'config.no-categories',
+          file: 'src/sliceConfig.json',
+          message: 'No component categories available in configuration.',
+          fix: 'Run "slice init -y" or declare paths.components in src/sliceConfig.json.'
+        });
       }
 
       try {
         let category = options.category;
         let componentName = name;
 
-        // Resolve category (prompt only if not provided)
         if (!category) {
+          if (!isInteractive()) {
+            return failNonInteractive({
+              command: 'slice component delete',
+              reason: 'Missing --category in non-interactive mode.',
+              fixCommand: `slice component delete ${componentName || '<ComponentName>'} -c ${categories[0]} -y`
+            });
+          }
           const categoryAnswer = await inquirer.prompt([
             {
               type: "list",
@@ -508,25 +571,38 @@ componentCommand
 
         const config = sharedLoadConfigSync(import.meta.url);
         if (!config) {
-          Print.error("Could not load configuration");
-          return;
+          return reportAgenticError({
+            command: 'slice component delete',
+            code: 'config.load-failed',
+            file: 'src/sliceConfig.json',
+            message: 'Could not load configuration.',
+            fix: 'Ensure src/sliceConfig.json exists and contains valid JSON.'
+          });
         }
 
         if (!config.paths.components[category]) {
-          Print.error(`Invalid category: '${category}'`);
-          Print.info(`Available categories: ${categories.join(", ")}`);
-          return;
+          return reportAgenticError({
+            command: 'slice component delete',
+            code: 'component.invalid-category',
+            file: 'src/sliceConfig.json',
+            message: `Invalid category: '${category}'. Available categories: ${categories.join(", ")}.`,
+            fix: `Re-run with -c set to one of: ${categories.join(", ")}.`
+          });
         }
 
         const categoryPath = config.paths.components[category].path;
         const fullPath = getSrcPath(import.meta.url, categoryPath);
 
         if (!fs.existsSync(fullPath)) {
-          Print.error(`Category path does not exist: ${categoryPath}`);
-          return;
+          return reportAgenticError({
+            command: 'slice component delete',
+            code: 'component.category-path-missing',
+            file: categoryPath,
+            message: `Category path does not exist: ${categoryPath}.`,
+            fix: `Check paths.components.${category}.path in src/sliceConfig.json.`
+          });
         }
 
-        // Resolve component name (prompt with a list only if not provided)
         if (!componentName) {
           const components = fs.readdirSync(fullPath).filter(item => {
             const itemPath = path.join(fullPath, item);
@@ -535,7 +611,15 @@ componentCommand
 
           if (components.length === 0) {
             Print.info(`No components found in category '${category}'`);
-            return;
+            return true;
+          }
+
+          if (!isInteractive()) {
+            return failNonInteractive({
+              command: 'slice component delete',
+              reason: 'Missing component name in non-interactive mode.',
+              fixCommand: `slice component delete <ComponentName> -c ${category} -y`
+            });
           }
 
           const componentAnswer = await inquirer.prompt([
@@ -549,8 +633,14 @@ componentCommand
           componentName = componentAnswer.componentName;
         }
 
-        // Confirm unless --yes was passed (passing name + --category + --yes is fully non-interactive)
         if (!options.yes) {
+          if (!isInteractive()) {
+            return failNonInteractive({
+              command: 'slice component delete',
+              reason: `Deleting '${componentName}' requires confirmation in non-interactive mode.`,
+              fixCommand: `slice component delete ${componentName} -c ${category} -y`
+            });
+          }
           const { confirm } = await inquirer.prompt([
             {
               type: "confirm",
@@ -561,18 +651,24 @@ componentCommand
           ]);
           if (!confirm) {
             Print.info("Delete operation cancelled");
-            return;
+            return false;
           }
         }
 
-        // deleteComponent validates the name/category and that the component exists.
         if (deleteComponent(componentName, category)) {
           Print.success(`Component ${componentName} deleted successfully`);
           listComponents({ category });
           await syncAgentDocs();
+          return true;
         }
+        return false;
       } catch (error) {
-        Print.error(`Deleting component: ${error.message}`);
+        return reportAgenticError({
+          command: 'slice component delete',
+          code: 'component.delete-failed',
+          message: `Deleting component failed: ${error.message}`,
+          fix: 'Verify the component name and category, then re-run "slice component delete <Name> -c <Category> -y".'
+        });
       }
     });
   });
@@ -590,7 +686,7 @@ skillCommand
   .option("-f, --force", "Overwrite an already-installed skill without prompting")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await addSkill({ force: options.force });
+      return await addSkill({ force: options.force });
     });
   });
 
@@ -650,13 +746,15 @@ docsCommand
 docsCommand
   .command("check [target]")
   .description("Check generated project documentation for drift: all, agents, types, or events")
-  .action(async (target) => {
+  .option("--json", "Print machine-readable JSON findings and next steps")
+  .action(async (target, options) => {
     await runWithVersionCheck(async () => {
       const result = await checkDocs({
         projectRoot: getProjectRoot(import.meta.url),
         target: target || 'all',
+        json: Boolean(options?.json)
       });
-      if (!result.ok) process.exitCode = 1;
+      return result.ok;
     });
   });
 
@@ -665,16 +763,17 @@ skillCommand
   .description("Update the installed skill to the latest compatible version")
   .action(async () => {
     await runWithVersionCheck(async () => {
-      await updateSkill();
+      return await updateSkill();
     });
   });
 
 skillCommand
   .command("status")
   .description("Show installed vs latest skill version")
-  .action(async () => {
+  .option("--json", "Print machine-readable JSON")
+  .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await statusSkill();
+      return await statusSkill(options);
     });
   });
 
@@ -708,12 +807,13 @@ registryCommand
   .option("--no-deps", "Do not resolve and install component dependencies")
   .action(async (components, options) => {
     await runWithVersionCheck(async () => {
-      await getComponent(components, {
+      const ok = await getComponent(components, {
         force: options.force,
         service: options.service,
         deps: options.deps
       });
-      await syncAgentDocs();
+      if (ok) await syncAgentDocs();
+      return ok;
     });
   });
 
@@ -722,9 +822,10 @@ registryCommand
   .command("list")
   .alias("ls")
   .description("List registry components")
-  .action(async () => {
+  .option("--json", "Print machine-readable JSON")
+  .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await listRemoteComponents();
+      return await listRemoteComponents(options);
     });
   });
 
@@ -735,10 +836,11 @@ registryCommand
   .option("-f, --force", "Force update without confirmation")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await syncComponents({
+      const ok = await syncComponents({
         force: options.force
       });
-      await syncAgentDocs();
+      if (ok) await syncAgentDocs();
+      return ok;
     });
   });
 
@@ -752,28 +854,31 @@ sliceClient
   .action(async (components, options) => {
     await runWithVersionCheck(async () => {
       if (!components || components.length === 0) {
-        Print.info("Use 'slice registry list' to see available components");
-        Print.commandExample("Get multiple components", "slice get Button Card Input");
-        Print.commandExample("Get service component", "slice get FetchManager --service");
-        Print.commandExample("Browse components", "slice browse");
-        return;
+        return reportAgenticError({
+          command: 'slice get',
+          code: 'cli.missing-argument',
+          message: 'No component names were provided to "slice get".',
+          fix: 'Pass one or more component names (e.g. "slice get Button Card" or "slice get FetchManager --service"), or run "slice browse --json".'
+        });
       }
 
-      await getComponent(components, {
+      const ok = await getComponent(components, {
         force: options.force,
         service: options.service,
         deps: options.deps
       });
-      await syncAgentDocs();
+      if (ok) await syncAgentDocs();
+      return ok;
     });
   });
 
 sliceClient
   .command("browse")
   .description("Browse registry components")
-  .action(async () => {
+  .option("--json", "Print machine-readable JSON")
+  .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await listRemoteComponents();
+      return await listRemoteComponents(options);
     });
   });
 
@@ -783,10 +888,11 @@ sliceClient
   .option("-f, --force", "Force update without confirmation")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await syncComponents({
+      const ok = await syncComponents({
         force: options.force
       });
-      await syncAgentDocs();
+      if (ok) await syncAgentDocs();
+      return ok;
     });
   });
 
@@ -799,8 +905,7 @@ sliceClient
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(() => {
-      listComponents(options);
-      return Promise.resolve();
+      return Promise.resolve(listComponents(options));
     });
   });
 
@@ -816,16 +921,16 @@ sliceClient
     });
   });
 
-// LINT COMMAND - runs the project's ESLint, with the shared config available
-// as `slicejs-cli/eslint-config.js`. The CLI does not bundle ESLint itself.
+// LINT COMMAND
 sliceClient
   .command("lint [paths...]")
   .description("Run ESLint in this project")
   .option("--fix", "Apply automatic fixes")
   .option("--no-types", "Do not refresh the generated declarations")
+  .option("--json", "Print machine-readable JSON findings")
   .action(async (paths, options) => {
     await runWithVersionCheck(async () => {
-      await lintCommand({ paths, fix: options.fix, types: options.types }, getProjectRoot(import.meta.url));
+      return await lintCommand({ paths, fix: options.fix, types: options.types, json: options.json }, getProjectRoot(import.meta.url));
     });
   });
 
@@ -840,25 +945,24 @@ setupCommand
   .option("--with-types", "Also install TypeScript and add a typecheck script")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await setupLintCommand(options, getProjectRoot(import.meta.url));
+      return await setupLintCommand(options, getProjectRoot(import.meta.url));
     });
   });
 
-// TYPECHECK COMMAND - the compiler step. ESLint does not type-check; this runs
-// the project tsc over the jsconfig that `slice types generate` maintains.
+// TYPECHECK COMMAND
 sliceClient
   .command("typecheck")
   .description("Type-check the project with its own TypeScript (jsconfig.json)")
   .option("-p, --project <path>", "Config file (default: jsconfig.json, then tsconfig.json)")
   .option("--no-types", "Do not refresh the generated declarations")
+  .option("--json", "Print machine-readable JSON diagnostics")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await typecheckCommand(options, getProjectRoot(import.meta.url));
+      return await typecheckCommand(options, getProjectRoot(import.meta.url));
     });
   });
 
-// SEO COMMANDS — the artifacts are committed, so they are written on demand and
-// guarded in CI rather than generated at request time.
+// SEO COMMANDS
 const seoCommand = sliceClient
   .command("seo")
   .description("SEO helpers");
@@ -870,16 +974,17 @@ seoCommand
   .option("--dry-run", "show what would change, write nothing")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await seoSitemap(options, getProjectRoot(import.meta.url));
+      return await seoSitemap(options, getProjectRoot(import.meta.url));
     });
   });
 
 seoCommand
   .command("check")
   .description("Validate seo.json and the committed sitemap (exit 1 on drift)")
-  .action(async () => {
+  .option("--json", "Print machine-readable JSON findings")
+  .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await seoCheck({}, getProjectRoot(import.meta.url));
+      return await seoCheck(options, getProjectRoot(import.meta.url));
     });
   });
 
@@ -895,13 +1000,14 @@ seoCommand
   .option("--out <dir>", "write the cards somewhere else (default: from seo.json)")
   .option("--runner <file>", "module exporting prepare(page, route) / capture")
   .option("--storage-state <file>", "Playwright storage state for a logged-in capture")
+  .option("--json", "Print machine-readable JSON findings")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await seoImages(options, getProjectRoot(import.meta.url));
+      return await seoImages(options, getProjectRoot(import.meta.url));
     });
   });
 
-// TRANSLATOR COMMANDS - dictionaries, data-t templates and key() props.
+// TRANSLATOR COMMANDS
 const translatorCommand = sliceClient
   .command("translator")
   .alias("i18n")
@@ -916,7 +1022,7 @@ translatorCommand
   .option("--dry-run", "show what would change, write nothing")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await translatorInit(options, getProjectRoot(import.meta.url));
+      return await translatorInit(options, getProjectRoot(import.meta.url));
     });
   });
 
@@ -924,9 +1030,10 @@ translatorCommand
   .command("check")
   .description("Verify every data-t / slice.t() key exists in every locale")
   .option("--unused", "also report dictionary keys no template or call uses")
+  .option("--json", "Print machine-readable JSON findings")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await translatorCheck(options, getProjectRoot(import.meta.url));
+      return await translatorCheck(options, getProjectRoot(import.meta.url));
     });
   });
 
@@ -987,47 +1094,37 @@ sliceClient
 // Enhanced help
 sliceClient
   .option("--no-version-check", "Skip version check for this command")
+  .showSuggestionAfterError(true)
   .configureHelp({
     sortSubcommands: true,
     subcommandTerm: (cmd) => cmd.name() + ' ' + cmd.usage()
   });
 
-
-// Custom help - SIMPLIFIED for development only
 sliceClient.addHelpText('after', `
-Common Usage Examples:
-  slice init                     - Initialize new Slice.js project
-  slice dev                      - Start development server
-  slice build                    - Build production output (bundles + dist)
-  slice start                    - Start production server
-  slice get Button Card Input    - Install Visual components from registry
-  slice get FetchManager -s      - Install Service component from registry
-  slice browse                   - Browse all available components
-  slice sync                     - Update local components to latest versions
-  slice component create         - Create new local component
-  slice list                     - List all local components
-  slice doctor                   - Run project diagnostics
-  slice lint                     - Run ESLint with the shared Slice config
-  slice typecheck                - Type-check with the project's TypeScript
-  slice setup lint               - Add ESLint (and --with-types for typecheck)
-  slice types generate           - Generate TypeScript typings for slice.build
-  slice skill add                - Install the Slice.js Claude Code skill
-  slice postinstall              - Configure npm scripts in package.json
-
-Command Categories:
-  • init, dev, start             - Project lifecycle (development only)
-  • get, browse, sync, list      - Quick shortcuts
-  • component <cmd>              - Local component management
-  • registry <cmd>               - Official repository operations
-  • types generate               - Type declarations from static props
-  • skill <cmd>                  - Claude Code skill (add / update / status)
-  • version, doctor, setup - Maintenance commands
-
-Development Workflow:
-  • slice init          - Initialize project
-  • slice dev           - Start development server (serves from /src)
-  • slice build         - Build production output to /dist (includes bundles)
-  • slice start         - Serve production build from /dist
+Common Usage Examples (non-interactive / agent-ready):
+  slice init my-app -y --pm pnpm          - Initialize a new Slice.js project
+  slice dev                               - Start development server (src/ + HMR)
+  slice build                             - Validate, optimize, and bundle to dist/
+  slice build info --json                 - Inspect generated bundle stats as JSON
+  slice export --check --json             - Validate a static export folder
+  slice start                             - Serve production build from dist/
+  slice get Button Card Input             - Install Visual components from registry
+  slice get FetchManager -s --force       - Install/overwrite a Service component
+  slice browse --json                     - List all registry components as JSON
+  slice sync --force                      - Update installed Visual components
+  slice component create MyCard -c AppComponents - Scaffold a local component
+  slice component delete MyCard -c AppComponents -y - Delete a local component
+  slice list --json                       - List local components as JSON
+  slice doctor --json                     - Run project diagnostics with structured findings
+  slice docs check --json                 - Verify AGENTS.md, types, and event docs
+  slice docs generate                     - Regenerate AGENTS.md, types, and event docs
+  slice seo check --json                  - Validate seo.json and sitemap.xml
+  slice translator check --json           - Verify translation keys across all locales
+  slice lint --json                       - Run ESLint with structured findings
+  slice typecheck --json                  - Run TypeScript check with structured diagnostics
+  slice types generate                    - Generate TypeScript typings for slice.build
+  slice skill status --json               - Check installed vs latest developer skill
+  slice version --json --offline          - Print CLI & framework versions as JSON
 
 More info: https://slice-js-docs.vercel.app/
 `);
@@ -1035,16 +1132,22 @@ More info: https://slice-js-docs.vercel.app/
 // Default action with better messaging
 if (!process.argv.slice(2).length) {
   Print.newLine();
-  Print.info("Start with: slice init");
+  Print.info("Start with: slice init <name> -y");
   Print.commandExample("Development", "slice dev");
-  Print.commandExample("View available components", "slice browse");
+  Print.commandExample("Project diagnostics (agentic)", "slice doctor --json");
   Print.info("Use 'slice --help' for full help");
 }
 
 // Error handling for unknown commands
-program.on('command:*', () => {
-  Print.error('Invalid command. See available commands above');
-  Print.info("Use 'slice --help' for help");
+program.on('command:*', (operands) => {
+  const unknown = Array.isArray(operands) && operands.length ? operands.join(' ') : process.argv.slice(2).join(' ');
+  reportAgenticError({
+    command: 'slice',
+    code: 'cli.unknown-command',
+    message: `Unknown command "${unknown}".`,
+    fix: 'Run "slice --help" to list valid commands.',
+    json: process.argv.includes('--json')
+  });
   process.exit(1);
 });
 

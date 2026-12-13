@@ -153,8 +153,11 @@ function startNodeServer(port, mode) {
       }
     });
 
-    // If after 3 seconds we haven't detected startup, assume it's ready
-    setTimeout(() => {
+    // If after 3 seconds we haven't detected startup and the process is still alive, assume it's ready
+    const readyTimer = setTimeout(() => {
+      if (serverProcess.exitCode !== null || serverProcess.killed) {
+        return;
+      }
       if (!serverStarted) {
         serverStarted = true;
         readyAnnounced = true;
@@ -162,6 +165,7 @@ function startNodeServer(port, mode) {
       }
       resolve(serverProcess);
     }, 3000);
+    readyTimer.unref?.();
   });
 }
 
@@ -268,7 +272,7 @@ export default async function startServer(options = {}) {
 
   } catch (error) {
     Print.newLine();
-    Print.error(`Failed to start development server: ${error.message}`);
+    Print.error(`Failed to start ${mode} server: ${error.message}`);
     throw error;
   }
 }

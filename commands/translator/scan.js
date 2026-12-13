@@ -62,14 +62,24 @@ function parseAttributes(source) {
   return attributes;
 }
 
+function lineAtOffset(source, index = 0) {
+  if (!source || index <= 0) return 1;
+  let line = 1;
+  for (let i = 0; i < index && i < source.length; i++) {
+    if (source.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
 /**
  * Every `data-t` key an HTML string needs: the element's text, the attribute keys
  * (`key.ariaLabel`) and the `data-t-*` params used to resolve plurals.
  * `rules` is the framework's dom.js module.
  */
 export function scanHtml(html, rules, where = '') {
+  const text = String(html);
   const entries = [];
-  for (const match of String(html).matchAll(/<([a-zA-Z][\w-]*)((?:\s+[^<>]*?)?)\/?>/g)) {
+  for (const match of text.matchAll(/<([a-zA-Z][\w-]*)((?:\s+[^<>]*?)?)\/?>/g)) {
     const tagName = match[1].toUpperCase();
     const attributes = parseAttributes(match[2]);
     if (!attributes['data-t']) continue;
@@ -82,15 +92,16 @@ export function scanHtml(html, rules, where = '') {
     const keys = rules.templateKeys(element);
     if (!keys) continue;
 
+    const line = lineAtOffset(text, match.index ?? 0);
     const params = Object.keys(attributes)
       .filter((name) => name.startsWith('data-t-'))
       .map((name) => name.slice(7))
       .filter((name) => name && !rules.RESERVED_PARAMS.includes(name))
       .map((name) => rules.camelCase(name));
 
-    if (keys.text) entries.push({ key: keys.text, where, kind: 'text', params });
+    if (keys.text) entries.push({ key: keys.text, where, line, kind: 'text', params });
     for (const [attribute, key] of Object.entries(keys.attributes)) {
-      entries.push({ key, where, kind: 'attribute', attribute, params });
+      entries.push({ key, where, line, kind: 'attribute', attribute, params });
     }
   }
   return entries;
@@ -99,13 +110,15 @@ export function scanHtml(html, rules, where = '') {
 /** `slice.t('key')`, `slice.t.ref('key')`, `slice.t.list('key')`, `slice.t.ref.list('key')`,
  *  `slice.translator.t('key')`, and local helpers named `tr()`/`translate()`. */
 export function scanJs(source, where = '') {
+  const text = String(source);
   const entries = [];
   const pattern = /(?:slice\.t\.ref\.list|slice\.t\.list|slice\.t\.ref|(?:slice(?:\.translator)?|translator)\.(?:refList|t|ref|list)|(?<![.\w$])(?:\$t|tr|translate))\(\s*(['"])([^'"]+)\1/g;
-  for (const match of String(source).matchAll(pattern)) {
+  for (const match of text.matchAll(pattern)) {
     const call = match[0];
     entries.push({
       key: match[2],
       where,
+      line: lineAtOffset(text, match.index ?? 0),
       kind: /\.list\s*\(/.test(call) || /\.refList\s*\(/.test(call) ? 'list' : 'code'
     });
   }
@@ -114,25 +127,33 @@ export function scanJs(source, where = '') {
 
 /** `slice.t.content('name')`: a content document, not a dictionary key. */
 export function scanContentCalls(source, where = '') {
+  const text = String(source);
   const calls = [];
   const pattern = /(?:slice\.t|slice\.translator|translator)\.content\(\s*(['"])([^'"]+)\1/g;
-  for (const match of String(source).matchAll(pattern)) {
-    calls.push({ name: match[2], where });
+  for (const match of text.matchAll(pattern)) {
+    const entry = { name: match[2], where };
+    Object.defineProperty(entry, 'line', { value: lineAtOffset(text, match.index ?? 0), enumerable: false });
+    calls.push(entry);
   }
   return calls;
 }
 
 /** Raw `href="/path"` inside an anchor (they lose the locale with routing on). */
-export function scanRawHrefs(html) {
+export function scanRawHrefEntries(html, where = '') {
+  const text = String(html);
   const hrefs = [];
-  for (const tag of String(html).matchAll(/<a\b[^>]*>/gi)) {
+  for (const tag of text.matchAll(/<a\b[^>]*>/gi)) {
     const match = /\bhref\s*=\s*(['"])(\/[^'"]*)\1/i.exec(tag[0]);
     if (!match) continue;
     const href = match[2];
     if (href.startsWith('//') || href.startsWith('{{')) continue;
-    hrefs.push(href);
+    hrefs.push({ href, where, line: lineAtOffset(text, tag.index ?? 0) });
   }
   return hrefs;
+}
+
+export function scanRawHrefs(html) {
+  return scanRawHrefEntries(html).map((entry) => entry.href);
 }
 
 function walk(directory, files = []) {
@@ -176,7 +197,7 @@ export async function collectProject(projectRoot, options = {}) {
     if (file.endsWith('.html')) {
       templates.push({ file, where, content });
       entries.push(...scanHtml(content, rules, where));
-      for (const href of scanRawHrefs(content)) rawHrefs.push({ where, href });
+      for (const hit of scanRawHrefEntries(content, where)) rawHrefs.push(hit);
     } else {
       entries.push(...scanJs(content, where));
       contentCalls.push(...scanContentCalls(content, where));
@@ -437,6 +458,8 @@ export async function checkProject(projectRoot, options = {}) {
     ...result,
     config: collected.config,
     entries: collected.entries,
+    rawHrefs: collected.rawHrefs,
+    contentCalls: collected.contentCalls,
     locales,
     dictionaryCount: Object.keys(collected.dictionaries).length,
     contentCount: Object.keys(collected.content?.documents || {}).length

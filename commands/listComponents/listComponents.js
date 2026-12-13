@@ -3,25 +3,47 @@ import path from 'path';
 import chalk from 'chalk';
 import Print from '../Print.js';
 import { getSrcPath, getComponentsJsPath, getConfigPath } from '../utils/PathHelper.js';
+import { reportAgenticError } from '../utils/DiagnosticReporter.js';
 
 /**
  * Loads configuration from sliceConfig.json
- * @returns {object|null}
+ * @returns {{ config: object|null, error?: { code: string, file: string, message: string, fix: string } }}
  */
-const loadConfig = () => {
-   try {
-      const configPath = getConfigPath(import.meta.url);
-      if (!fs.existsSync(configPath)) {
-         Print.error('sliceConfig.json not found');
-         Print.info('Run "slice init" to initialize your project');
-         return null;
-      }
-      return JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-   } catch (error) {
-      Print.error(`Failed to load configuration: ${error.message}`);
-      Print.info('Check that sliceConfig.json is valid JSON');
-      return null;
+const loadConfigWithDetail = () => {
+   const configPath = getConfigPath(import.meta.url);
+   if (!fs.existsSync(configPath)) {
+      return {
+         config: null,
+         error: {
+            code: 'config.missing',
+            file: 'src/sliceConfig.json',
+            message: 'sliceConfig.json not found.',
+            fix: 'Run "slice init -y" to initialize a Slice.js project or restore src/sliceConfig.json.'
+         }
+      };
    }
+   try {
+      return { config: JSON.parse(fs.readFileSync(configPath, 'utf-8')) };
+   } catch (error) {
+      return {
+         config: null,
+         error: {
+            code: 'config.invalid-json',
+            file: 'src/sliceConfig.json',
+            message: `Failed to parse sliceConfig.json: ${error.message}`,
+            fix: 'Fix the JSON syntax error in src/sliceConfig.json and re-run "slice list".'
+         }
+      };
+   }
+};
+
+const loadConfig = () => {
+   const loaded = loadConfigWithDetail();
+   if (!loaded.config && loaded.error) {
+      Print.error(loaded.error.message);
+      Print.info(loaded.error.fix);
+   }
+   return loaded.config;
 };
 
 const listDirectories = (folderPath) => {
@@ -45,14 +67,7 @@ const countFiles = (componentPath) => {
    }
 };
 
-/**
- * Scans sliceConfig.paths.components and returns the live component catalog.
- * @returns {Record<string, {category: string, files: number}>}
- */
-const getComponents = () => {
-   const config = loadConfig();
-   if (!config) return {};
-
+const scanComponentsFromConfig = (config) => {
    const components = new Map();
    for (const [category, meta] of Object.entries(config.paths?.components || {})) {
       const cleanPath = meta?.path ? meta.path.replace(/^[/\\]+/, '') : '';
@@ -68,6 +83,16 @@ const getComponents = () => {
    return Object.fromEntries(
       Object.entries(Object.fromEntries(components)).sort(([a], [b]) => a.localeCompare(b))
    );
+};
+
+/**
+ * Scans sliceConfig.paths.components and returns the live component catalog.
+ * @returns {Record<string, {category: string, files: number}>}
+ */
+const getComponents = () => {
+   const config = loadConfig();
+   if (!config) return {};
+   return scanComponentsFromConfig(config);
 };
 
 function writeRegistry(components) {
@@ -179,7 +204,20 @@ function printJson(components, grouped) {
  */
 function listComponentsReal(options = {}) {
    try {
-      const components = getComponents();
+      const loaded = loadConfigWithDetail();
+      if (!loaded.config) {
+         // Never overwrite components.js with {} when sliceConfig.json is missing/corrupt.
+         return reportAgenticError({
+            command: 'slice component list',
+            code: loaded.error.code,
+            file: loaded.error.file,
+            message: loaded.error.message,
+            fix: loaded.error.fix,
+            json: Boolean(options.json)
+         });
+      }
+
+      const components = scanComponentsFromConfig(loaded.config);
       writeRegistry(components);
 
       const filter = options.category
@@ -190,14 +228,20 @@ function listComponentsReal(options = {}) {
 
       if (options.json) {
          printJson(filtered, grouped);
-         return;
+         return true;
       }
 
       if (options.all) printAll(filtered, grouped);
       else printCompact(filtered, grouped);
+      return true;
    } catch (error) {
-      Print.error(`Failed to list components: ${error.message}`);
-      Print.info('Make sure your project structure is correct');
+      return reportAgenticError({
+         command: 'slice component list',
+         code: 'components.list-failed',
+         message: `Failed to list components: ${error.message}`,
+         fix: 'Verify src/sliceConfig.json and component folder permissions, then re-run "slice list".',
+         json: Boolean(options.json)
+      });
    }
 }
 

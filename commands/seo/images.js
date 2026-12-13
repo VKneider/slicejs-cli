@@ -370,7 +370,7 @@ export async function generateImages(options = {}) {
 
   const { manifest } = loadManifest(projectRoot);
   if (!manifest) {
-    return { errors: ['seo.json not found: run `slice docs:generate` first, or write one'], files: [], patched: null };
+    return { errors: ['seo.json not found: run `slice docs generate` first, or create src/public/seo.json'], files: [], patched: null };
   }
   if (!manifest.origin) {
     return { errors: ['seo.json has no origin'], files: [], patched: null };
@@ -587,6 +587,8 @@ export function checkImages({ projectRoot, only = null, translator = null }) {
 
 // ── the command ─────────────────────────────────────────────────────────────
 
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
+
 const STATUS = {
   written: 'written',
   'would-write': 'would write',
@@ -596,6 +598,7 @@ const STATUS = {
 };
 
 export default async function imagesCommand(options = {}, projectRoot) {
+  const asJson = Boolean(options?.json);
   try {
     if (options.check) {
       let translator = options.translator ?? null;
@@ -607,20 +610,81 @@ export default async function imagesCommand(options = {}, projectRoot) {
         }
       }
       const result = checkImages({ projectRoot, only: options.only, translator });
-      if (result.errors.length) {
-        for (const error of result.errors) Print.error(error);
-        Print.error(`SEO images check failed: ${result.errors.length} problem(s).`);
-        process.exitCode = 1;
-        return;
-      }
-      Print.success(`SEO images OK: ${result.checks.length} card(s), 1200×630, within budget.`);
-      return;
+      const findings = result.errors.map((message) => ({
+        severity: 'error',
+        code: 'seo.images-invalid',
+        file: 'src/public/seo.json',
+        line: null,
+        component: 'SEO Images',
+        prop: null,
+        message,
+        fix: 'Run "slice seo images" to regenerate missing or invalid 1200x630 social cards.'
+      }));
+      const ok = result.errors.length === 0;
+      reportCommandGate({
+        ok,
+        command: 'slice seo images --check',
+        findings,
+        data: { checked: result.checks.length },
+        successMessage: `SEO images OK: ${result.checks.length} card(s), 1200×630, within budget.`,
+        json: asJson
+      });
+      return ok;
     }
 
     const result = await generateImages({ projectRoot, ...options });
+    const findings = [
+      ...result.files
+        .filter((f) => f.status === 'failed')
+        .map((f) => ({
+          severity: 'error',
+          code: 'seo.images-render-failed',
+          file: f.file ? path.relative(projectRoot, f.file).replace(/\\/g, '/') : null,
+          line: null,
+          component: f.route || 'SEO Images',
+          prop: null,
+          message: `${f.route || 'route'} failed: ${f.error || 'unknown capture error'}`,
+          fix: 'Verify the route renders without runtime errors and re-run "slice seo images".'
+        })),
+      ...result.errors.map((message) => ({
+        severity: 'error',
+        code: 'seo.images-error',
+        file: 'src/public/seo.json',
+        line: null,
+        component: 'SEO Images',
+        prop: null,
+        message,
+        fix: 'Fix the SEO images configuration/route issue above and re-run "slice seo images".'
+      }))
+    ];
+
+    if (asJson) {
+      const ok = findings.length === 0;
+      reportCommandGate({
+        ok,
+        command: 'slice seo images',
+        findings,
+        data: {
+          files: result.files.map((f) => ({
+            route: f.route || null,
+            file: f.file ? path.relative(projectRoot, f.file).replace(/\\/g, '/') : null,
+            status: f.status,
+            bytes: f.bytes || null,
+            error: f.error || null
+          })),
+          patched: result.patched
+            ? { file: path.relative(projectRoot, result.patched.file).replace(/\\/g, '/'), status: result.patched.status }
+            : null
+        },
+        json: true
+      });
+      return ok;
+    }
+
     for (const file of result.files) {
       const label = STATUS[file.status] || file.status;
-      const name = file.route ? `${file.route} → ${path.basename(file.file)}` : path.basename(file.file);
+      const baseName = file.file ? path.basename(file.file) : '(no output)';
+      const name = file.route ? `${file.route} → ${baseName}` : baseName;
       const message = `${name} (${label}${file.bytes ? `, ${(file.bytes / 1024).toFixed(1)} KB` : ''}${file.error ? `, ${file.error}` : ''})`;
       if (file.status === 'failed') Print.error(message);
       else if (file.status === 'removed-orphan') Print.info(message);
@@ -633,9 +697,16 @@ export default async function imagesCommand(options = {}, projectRoot) {
     if (result.errors.length) {
       for (const error of result.errors) Print.error(error);
       process.exitCode = 1;
+      return false;
     }
+    return true;
   } catch (error) {
-    Print.error(`slice seo images failed: ${error.message}`);
-    process.exitCode = 1;
+    return reportAgenticError({
+      command: 'slice seo images',
+      code: 'seo.images-failed',
+      message: `slice seo images failed: ${error.message}`,
+      fix: 'Check Playwright availability and src/public/seo.json, then re-run "slice seo images".',
+      json: asJson
+    });
   }
 }

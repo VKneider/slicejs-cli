@@ -11,6 +11,8 @@ import inquirer from "inquirer";
 import ora from "ora";
 import Print from "../Print.js";
 import { getProjectRoot } from "../utils/PathHelper.js";
+import { isInteractive } from "../utils/tty.js";
+import { emitJsonResult, failNonInteractive, reportAgenticError } from "../utils/DiagnosticReporter.js";
 import { fetchWithRetry, runConcurrent } from "../getComponent/getComponent.js";
 
 // Canonical home: VKneider/slicejs_docs → /skill. The MCP already sources docs
@@ -152,6 +154,15 @@ async function addSkill(options = {}) {
       Print.commandExample("Reinstall anyway", "slice skill add --force");
       return true;
     }
+    if (!isInteractive()) {
+      return failNonInteractive({
+        command: "slice skill add",
+        reason: localVersion
+          ? `Skill '${manifest.name}' v${localVersion} is already installed and replacing it requires confirmation.`
+          : `'${manifest.installPath}' already exists and overwriting it requires confirmation.`,
+        fixCommand: "slice skill add --force"
+      });
+    }
     const { overwrite } = await inquirer.prompt([
       {
         type: "confirm",
@@ -198,20 +209,47 @@ async function updateSkill(options = {}) {
 }
 
 // Show installed vs latest, and whether an update is available.
-async function statusSkill() {
+async function statusSkill(options = {}) {
+  const asJson = Boolean(options?.json);
   const projectRoot = getProjectRoot(import.meta.url);
 
   let manifest;
   try {
     manifest = await fetchManifest();
   } catch (error) {
-    Print.error(`Could not load the skill manifest from the docs repository: ${error.message}`);
-    Print.info("Check your internet connection and try again.");
-    return false;
+    return reportAgenticError({
+      command: "slice skill status",
+      code: "skill.manifest-fetch-failed",
+      message: `Could not load the skill manifest from the docs repository: ${error.message}`,
+      fix: "Check your internet connection and re-run \"slice skill status\".",
+      json: asJson
+    });
   }
 
   const installDir = path.join(projectRoot, manifest.installPath);
   const localVersion = readLocalVersion(installDir);
+  const status = !localVersion
+    ? "not-installed"
+    : localVersion === manifest.version
+      ? "up-to-date"
+      : "outdated";
+
+  if (asJson) {
+    emitJsonResult({
+      ok: true,
+      command: "slice skill status",
+      data: {
+        name: manifest.name,
+        latest: manifest.version,
+        targets: manifest.targets,
+        installed: localVersion || null,
+        status,
+        filesCount: manifest.files.length,
+        installPath: manifest.installPath
+      }
+    });
+    return true;
+  }
 
   Print.title("Slice.js developer skill");
   console.log(`  name:      ${manifest.name}`);

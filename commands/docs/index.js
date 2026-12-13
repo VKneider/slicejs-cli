@@ -7,6 +7,7 @@ import { generateTypesFile, runGenerateTypes } from '../types/types.js';
 import { scanComponentCatalog, loadProjectConfig } from '../utils/componentCatalog.js';
 import { checkAgents, generateAgents } from './agents.js';
 import { checkEventDocs, generateEventDocs } from './events.js';
+import { reportCommandGate } from '../utils/DiagnosticReporter.js';
 
 const TARGETS = new Set(['all', 'agents', 'types', 'events']);
 
@@ -92,7 +93,7 @@ async function checkTypes({ projectRoot }) {
    return issues;
 }
 
-export async function checkDocs({ projectRoot, target = 'all' }) {
+export async function checkDocs({ projectRoot, target = 'all', json = false }) {
    const only = normalizeTarget(target);
    const catalog = await loadCatalog(projectRoot);
    const issues = [];
@@ -111,15 +112,35 @@ export async function checkDocs({ projectRoot, target = 'all' }) {
       issues.push(...result.issues);
    }
 
-   if (issues.length) {
-      Print.warning(`Documentation drift detected (${only}): ${issues.length} stale or missing file(s).`);
-      for (const issue of issues) {
-         console.log(`! [docs.drift] ${issue}`);
-      }
-      Print.info(`→ Fix: Run "slice docs generate${only === 'all' ? '' : ` ${only}`}" to regenerate the files above, then re-run "slice docs check".`);
-      return { ok: false, issues };
-   }
+   const fixCmd = `slice docs generate${only === 'all' ? '' : ` ${only}`}`;
+   const findings = issues.map((issue) => {
+      const fileMatch = issue.match(/^(?:missing|outdated)\s+(.+)$/);
+      return {
+         severity: 'error',
+         code: 'docs.drift',
+         file: fileMatch ? fileMatch[1].trim() : null,
+         line: null,
+         component: 'Documentation',
+         prop: null,
+         message: issue,
+         fix: `Run "${fixCmd}" to regenerate stale or missing documentation artifacts.`
+      };
+   });
 
-   Print.success(`Documentation is current (${only}).`);
-   return { ok: true, issues: [] };
+   const ok = issues.length === 0;
+   reportCommandGate({
+      ok,
+      command: `slice docs check${only === 'all' ? '' : ` ${only}`}`,
+      findings,
+      data: { target: only, issues },
+      nextSteps: ok ? [] : [
+         `Run "${fixCmd}" to regenerate stale AGENTS.md inventories, types, and event docs.`,
+         `Re-run "slice docs check${only === 'all' ? '' : ` ${only}`}" to confirm zero drift.`
+      ],
+      successMessage: `Documentation is current (${only}).`,
+      json: Boolean(json),
+      setExitCode: false
+   });
+
+   return { ok, issues };
 }

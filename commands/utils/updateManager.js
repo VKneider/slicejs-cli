@@ -117,30 +117,30 @@ export class UpdateManager {
         }
 
         this.displayUpdates(updateInfo);
-        Print.info("Use your package manager to install updates: npm/pnpm update slicejs-cli slicejs-web-framework");
+        console.error("• Use your package manager to install updates: npm/pnpm update slicejs-cli slicejs-web-framework");
         return true;
     }
 
     /**
-     * Display available updates in a formatted way
+     * Display available updates in a formatted way (always on stderr so stdout stays clean)
      */
     displayUpdates(updateInfo) {
         if (!updateInfo || !updateInfo.hasUpdates) {
             return;
         }
 
-        console.log('');
-        Print.subtitle('Available updates');
-        console.log('');
+        console.error('');
+        console.error('Available updates');
+        console.error('');
 
         updateInfo.updates.forEach(pkg => {
-            console.log(`   ${pkg.displayName}`);
-            console.log(`      ${pkg.current} → ${pkg.latest}`);
+            console.error(`   ${pkg.displayName}`);
+            console.error(`      ${pkg.current} → ${pkg.latest}`);
         });
 
-        console.log('');
-        console.log('   Changelog: https://github.com/VKneider/slice.js/releases');
-        console.log('');
+        console.error('');
+        console.error('   Changelog: https://github.com/VKneider/slice.js/releases');
+        console.error('');
     }
 
     /**

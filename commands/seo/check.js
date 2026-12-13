@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Print from '../Print.js';
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 import {
   MANIFEST_FILE,
   SITEMAP_FILE,
@@ -72,23 +73,56 @@ export async function checkSeo(options = {}) {
 }
 
 export default async function checkCommand(options = {}, projectRoot) {
+  const asJson = Boolean(options?.json);
   try {
     const result = await checkSeo({ projectRoot, ...options });
 
-    for (const warning of result.warnings) Print.warning(warning);
+    const findings = [
+      ...result.errors.map((message) => {
+        const isSitemap = message.includes(SITEMAP_FILE);
+        return {
+          severity: 'error',
+          code: isSitemap ? 'seo.sitemap-drift' : 'seo.manifest-error',
+          file: isSitemap ? SITEMAP_FILE : MANIFEST_FILE,
+          line: null,
+          component: 'SEO',
+          prop: null,
+          message,
+          fix: isSitemap
+            ? 'Run "slice seo sitemap --yes" and commit the updated sitemap.'
+            : `Fix ${MANIFEST_FILE} (or src/routes.js) and re-run "slice seo check".`
+        };
+      }),
+      ...result.warnings.map((message) => ({
+        severity: 'warning',
+        code: 'seo.warning',
+        file: MANIFEST_FILE,
+        line: null,
+        component: 'SEO',
+        prop: null,
+        message,
+        fix: `Review ${MANIFEST_FILE} and re-run "slice seo check".`
+      }))
+    ];
 
-    if (result.errors.length) {
-      for (const error of result.errors) Print.error(error);
-      Print.error(`SEO check failed: ${result.errors.length} problem(s).`);
-      process.exitCode = 1;
-      return;
-    }
-
-    Print.success(
-      `SEO OK: sitemap ${result.sitemap}, ${result.routes} route(s) cross-checked.`
-    );
+    const ok = result.errors.length === 0;
+    reportCommandGate({
+      ok,
+      command: 'slice seo check',
+      findings,
+      data: { sitemap: result.sitemap, routes: result.routes ?? 0 },
+      successMessage: `SEO OK: sitemap ${result.sitemap}, ${result.routes} route(s) cross-checked.`,
+      json: asJson
+    });
+    return ok;
   } catch (error) {
-    Print.error(`slice seo check failed: ${error.message}`);
-    process.exitCode = 1;
+    return reportAgenticError({
+      command: 'slice seo check',
+      code: 'seo.check-failed',
+      file: MANIFEST_FILE,
+      message: `slice seo check failed: ${error.message}`,
+      fix: 'Verify src/public/seo.json and src/routes.js are valid, then re-run "slice seo check".',
+      json: asJson
+    });
   }
 }

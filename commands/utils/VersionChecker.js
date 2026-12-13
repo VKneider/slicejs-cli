@@ -112,21 +112,22 @@ class VersionChecker {
 
       if (!silent && (cliStatus === 'outdated' || frameworkStatus === 'outdated')) {
         const pm = resolvePackageManager(getProjectRoot(import.meta.url)).name;
-        console.log(''); // Line break
-        Print.subtitle('Available updates');
+        // Write update notices to stderr so stdout stays strictly clean for pipes and --json.
+        console.error('');
+        console.error('Available updates');
 
         if (cliStatus === 'outdated') {
-          console.log(`   CLI: ${current.cli} → ${latest.cli}`);
-          console.log(`       ${pm} update slicejs-cli`);
+          console.error(`   CLI: ${current.cli} → ${latest.cli}`);
+          console.error(`       ${pm} update slicejs-cli`);
         }
 
         if (frameworkStatus === 'outdated') {
-          console.log(`   Framework: ${current.framework} → ${latest.framework}`);
-          console.log(`       ${pm} update slicejs-web-framework`);
+          console.error(`   Framework: ${current.framework} → ${latest.framework}`);
+          console.error(`       ${pm} update slicejs-web-framework`);
         }
-        
-        console.log('   Changelog: https://github.com/VKneider/slice.js/releases');
-        console.log(''); // Line break
+
+        console.error('   Changelog: https://github.com/VKneider/slice.js/releases');
+        console.error('');
       }
 
       return {
@@ -140,26 +141,49 @@ class VersionChecker {
     }
   }
 
-  async showVersionInfo() {
+  async showVersionInfo(options = {}) {
     const current = await this.getCurrentVersions();
-    const latest = await this.getLatestVersions();
-    
+    const latest = options.offline ? null : await this.getLatestVersions();
+
+    const formatStatus = (cmp) => {
+      if (cmp === 'current') return 'up to date';
+      if (cmp === 'outdated') return 'update available';
+      if (cmp === 'newer') return 'newer than registry';
+      return options.offline ? 'offline' : 'unknown';
+    };
+
+    const cliCmp = this.compareVersions(current?.cli, latest?.cli);
+    const frameworkCmp = this.compareVersions(current?.framework, latest?.framework);
+
+    const payload = {
+      ok: Boolean(current),
+      command: 'slice version',
+      cli: current?.cli ? { current: current.cli, latest: latest?.cli || null, status: formatStatus(cliCmp) } : null,
+      framework: current?.framework
+        ? { current: current.framework, latest: latest?.framework || null, status: formatStatus(frameworkCmp) }
+        : null
+    };
+
+    if (options.json) {
+      console.log(JSON.stringify(payload, null, 2));
+      return payload;
+    }
+
     Print.title('Version information');
     Print.separator();
 
-    if (current?.cli) {
-      const cliStatus = this.compareVersions(current.cli, latest?.cli);
-      const status = cliStatus === 'current' ? 'up to date' : cliStatus === 'outdated' ? 'update available' : 'new';
-      console.log(`CLI        v${current.cli}${latest?.cli && latest.cli !== current.cli ? ` → v${latest.cli}` : ''}  (${status})`);
+    if (payload.cli) {
+      const latestSuffix = payload.cli.latest && payload.cli.latest !== payload.cli.current ? ` → v${payload.cli.latest}` : '';
+      console.log(`CLI        v${payload.cli.current}${latestSuffix}  (${payload.cli.status})`);
     }
 
-    if (current?.framework) {
-      const frameworkStatus = this.compareVersions(current.framework, latest?.framework);
-      const status = frameworkStatus === 'current' ? 'up to date' : frameworkStatus === 'outdated' ? 'update available' : 'new';
-      console.log(`Framework  v${current.framework}${latest?.framework && latest.framework !== current.framework ? ` → v${latest.framework}` : ''}  (${status})`);
+    if (payload.framework) {
+      const latestSuffix = payload.framework.latest && payload.framework.latest !== payload.framework.current ? ` → v${payload.framework.latest}` : '';
+      console.log(`Framework  v${payload.framework.current}${latestSuffix}  (${payload.framework.status})`);
     }
 
     Print.separator();
+    return payload;
   }
 }
 

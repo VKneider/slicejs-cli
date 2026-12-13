@@ -8,6 +8,8 @@ import Print from "../Print.js";
 import { getComponentsJsPath, getPath } from "../utils/PathHelper.js";
 import { loadConfig as sharedLoadConfig } from "../utils/loadConfig.js";
 import { analyzeSource } from "../utils/analyzeSource.js";
+import { isInteractive } from "../utils/tty.js";
+import { emitJsonResult, failNonInteractive, reportAgenticError } from "../utils/DiagnosticReporter.js";
 import ora from "ora";
 
 // Base URL of the Slice.js documentation repository
@@ -370,6 +372,15 @@ filterOfficialComponents(allComponents) {
         return true;
       }
 
+      if (!isInteractive()) {
+        const flag = category === 'Service' ? ' --service' : '';
+        return failNonInteractive({
+          command: 'slice get',
+          reason: `Component '${componentName}' already exists locally and overwriting it requires confirmation.`,
+          fixCommand: `slice get ${componentName}${flag} --force`
+        });
+      }
+
       const { overwrite } = await inquirer.prompt([
         {
           type: 'confirm',
@@ -594,6 +605,13 @@ filterOfficialComponents(allComponents) {
     });
 
     if (!force) {
+      if (!isInteractive()) {
+        return failNonInteractive({
+          command: 'slice sync',
+          reason: `Updating ${updatableComponents.length} Visual component(s) requires confirmation.`,
+          fixCommand: 'slice sync --force'
+        });
+      }
       const { confirmUpdate } = await inquirer.prompt([
         {
           type: 'confirm',
@@ -771,6 +789,13 @@ async function getComponents(componentNames = [], options = {}) {
 
   // Interactive mode if no components specified
   if (!componentNames || componentNames.length === 0) {
+    if (!isInteractive()) {
+      return failNonInteractive({
+        command: 'slice registry get',
+        reason: 'No component names were provided and interactive selection requires a TTY.',
+        fixCommand: 'slice get <ComponentName>   (run "slice browse --json" to list available components)'
+      });
+    }
     await sharedRegistry.interactiveInstall();
     return true;
   }
@@ -808,8 +833,8 @@ async function getComponents(componentNames = [], options = {}) {
     );
 
     try {
-      await sharedRegistry.installMultipleComponents(normalizedComponents, category, options.force, withDeps);
-      return true;
+      const results = await sharedRegistry.installMultipleComponents(normalizedComponents, category, options.force, withDeps);
+      return !Array.isArray(results) || results.every((r) => r.success);
     } catch (error) {
       Print.error(`Error installing components: ${error.message}`);
       return false;
@@ -818,15 +843,34 @@ async function getComponents(componentNames = [], options = {}) {
 }
 
 // List components function
-async function listComponents() {
+async function listComponents(options = {}) {
+  const asJson = Boolean(options?.json);
   try {
     await sharedRegistry.loadRegistry();
+    if (asJson) {
+      const visual = Object.keys(sharedRegistry.getAvailableComponents('Visual')).sort((a, b) => a.localeCompare(b));
+      const service = Object.keys(sharedRegistry.getAvailableComponents('Service')).sort((a, b) => a.localeCompare(b));
+      emitJsonResult({
+        ok: true,
+        command: 'slice browse',
+        data: {
+          total: visual.length + service.length,
+          visual,
+          service
+        }
+      });
+      return true;
+    }
     sharedRegistry.displayAvailableComponents();
     return true;
   } catch (error) {
-    Print.error('Could not load component registry from official repository');
-    Print.info('Check your internet connection and try again');
-    return false;
+    return reportAgenticError({
+      command: 'slice browse',
+      code: 'registry.fetch-failed',
+      message: `Could not load component registry from official repository: ${error.message}`,
+      fix: 'Check your internet connection and re-run "slice browse".',
+      json: asJson
+    });
   }
 }
 

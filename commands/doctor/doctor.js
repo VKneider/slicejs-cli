@@ -638,10 +638,25 @@ async function checkExternalDependencies() {
             return { pass: true, message: `${usedBy.size} external package(s) imported, all installed` };
         }
 
+        const pm = resolvePackageManager(projectRoot).name;
+        const sortedMissing = missing.sort();
         return {
             warn: true,
-            message: `${missing.length} imported package(s) not in node_modules: ${missing.sort().join(', ')}`,
-            details: missing.sort().map((m) => `Install "${m}" — used by: ${Array.from(usedBy.get(m)).sort().join(', ')}`)
+            message: `${sortedMissing.length} imported package(s) not in node_modules: ${sortedMissing.join(', ')}`,
+            suggestion: `Run "${installCommand(pm, sortedMissing.join(' '))}"`,
+            details: sortedMissing.map((m) => `Install "${m}" — used by: ${Array.from(usedBy.get(m)).sort().join(', ')}`),
+            findings: sortedMissing.map((m) => {
+                const importers = Array.from(usedBy.get(m)).sort();
+                return {
+                    severity: 'warning',
+                    code: 'deps.missing-external',
+                    file: importers[0] || 'package.json',
+                    line: null,
+                    component: m,
+                    message: `Imported package "${m}" is not installed in node_modules (used by: ${importers.join(', ')}).`,
+                    fix: `Run "${installCommand(pm, m)}" to install "${m}".`
+                };
+            })
         };
     } catch (error) {
         return { warn: true, message: `Cannot check external dependencies: ${error.message}` };
@@ -768,6 +783,7 @@ export default async function runDiagnostics(options = {}) {
     if (asJson) {
         const payload = {
             ok: issues === 0,
+            command: 'slice doctor',
             summary: {
                 passed,
                 warnings,
@@ -793,35 +809,42 @@ export default async function runDiagnostics(options = {}) {
     Print.title('Slice.js diagnostics');
     Print.newLine();
 
-    // Crear tabla de resultados
-    const table = new Table({
-        head: [chalk.cyan.bold('Check'), chalk.cyan.bold('Status'), chalk.cyan.bold('Details')],
-        colWidths: [25, 10, 55],
-        style: {
-            head: [],
-            border: ['gray']
-        },
-        wordWrap: true
-    });
-
-    results.forEach(result => {
-        let status;
-        if (result.pass) {
-            status = chalk.green('PASS');
-        } else if (result.warn) {
-            status = chalk.yellow('WARN');
-        } else {
-            status = chalk.red('FAIL');
+    // Avoid wide box-drawing tables in non-TTY / agent shells; keep compact scan lines.
+    if (!process.stdout.isTTY || process.env.CI || process.env.SLICE_AGENT === '1') {
+        for (const result of results) {
+            const tag = result.pass ? 'PASS' : result.warn ? 'WARN' : 'FAIL';
+            console.log(`[${tag}] ${result.name}: ${result.message}`);
         }
+    } else {
+        const table = new Table({
+            head: [chalk.cyan.bold('Check'), chalk.cyan.bold('Status'), chalk.cyan.bold('Details')],
+            colWidths: [25, 10, 55],
+            style: {
+                head: [],
+                border: ['gray']
+            },
+            wordWrap: true
+        });
 
-        const details = result.suggestion
-            ? `${result.message}\n${chalk.gray('→ ' + result.suggestion)}`
-            : result.message;
+        results.forEach(result => {
+            let status;
+            if (result.pass) {
+                status = chalk.green('PASS');
+            } else if (result.warn) {
+                status = chalk.yellow('WARN');
+            } else {
+                status = chalk.red('FAIL');
+            }
 
-        table.push([result.name, status, details]);
-    });
+            const details = result.suggestion
+                ? `${result.message}\n${chalk.gray('→ ' + result.suggestion)}`
+                : result.message;
 
-    console.log(table.toString());
+            table.push([result.name, status, details]);
+        });
+
+        console.log(table.toString());
+    }
 
     Print.newLine();
     Print.separator();

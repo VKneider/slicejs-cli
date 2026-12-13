@@ -290,19 +290,14 @@ function readRegistry(projectRoot) {
   }
 }
 
-function normalizeIssue(kind, severity, issue) {
-  return {
-    kind,
-    severity,
-    code: issue.code || `${kind}.issue`,
-    component: issue.component || null,
-    prop: issue.prop || null,
-    file: issue.file || null,
-    line: issue.line ?? null,
-    message: issue.message,
-    fix: issue.fix || null
-  };
-}
+import {
+  normalizeIssue,
+  formatIssueLocation,
+  formatAgenticIssue,
+  buildAgenticNextSteps
+} from './DiagnosticReporter.js';
+
+export { formatIssueLocation, formatAgenticIssue, buildAgenticNextSteps };
 
 /**
  * Split a component validation result into what blocks a build and what is only
@@ -330,80 +325,4 @@ export function classifyValidation(result = {}) {
 /** `Component.prop — message`, or `Component — message` for source findings. */
 export function describeIssue(issue) {
   return issue.prop ? `${issue.component}.${issue.prop} — ${issue.message}` : `${issue.component} — ${issue.message}`;
-}
-
-/** Location string suitable for editors and coding agents: `path/to/file.js:42`. */
-export function formatIssueLocation(issue) {
-  if (issue.file) {
-    return issue.line ? `${issue.file}:${issue.line}` : issue.file;
-  }
-  if (issue.prop && issue.component) return `${issue.component}.${issue.prop}`;
-  return issue.component || 'project';
-}
-
-/**
- * Agent-focused, human-readable rendering of one diagnostic finding with
- * severity symbol, rule code, exact file:line location, message, and next action.
- */
-export function formatAgenticIssue(issue) {
-  const symbol = issue.severity === 'error' ? '✖' : '!';
-  const code = issue.code ? `[${issue.code}] ` : '';
-  const loc = formatIssueLocation(issue);
-  const subject = issue.prop && issue.component
-    ? ` (${issue.component}.${issue.prop})`
-    : issue.component && issue.file && issue.component !== issue.file
-      ? ` (${issue.component})`
-      : '';
-  const lines = [
-    `${symbol} ${code}${loc}${subject}`,
-    `  ${issue.message}`
-  ];
-  if (issue.fix) {
-    lines.push(`  → Fix: ${issue.fix}`);
-  }
-  return lines.join('\n');
-}
-
-/**
- * Concise, ordered remediation plan for an agent or developer after running
- * `slice doctor` or `slice build`.
- */
-export function buildAgenticNextSteps({ blocking = [], advisory = [], command = 'slice doctor' } = {}) {
-  const steps = [];
-
-  if (blocking.length > 0) {
-    const first = formatIssueLocation(blocking[0]);
-    steps.push(
-      `Fix the ${blocking.length} blocking error(s) listed above (start at ${first}) — they block "slice build".`
-    );
-  }
-
-  if (advisory.length > 0) {
-    const hasDocsDrift = advisory.some((item) => item.code === 'docs.drift');
-    const codeWarnings = advisory.filter((item) => item.file && item.code !== 'docs.drift');
-    if (codeWarnings.length > 0) {
-      const firstWarn = formatIssueLocation(codeWarnings[0]);
-      steps.push(
-        `Review ${codeWarnings.length} code/route warning(s) (first at ${firstWarn}) to prevent runtime leaks or stale views.`
-      );
-    }
-    if (hasDocsDrift) {
-      steps.push('Run "slice docs generate" to update stale AGENTS.md inventories, types, and event docs.');
-    }
-    if (codeWarnings.length === 0 && !hasDocsDrift) {
-      const firstWarn = formatIssueLocation(advisory[0]);
-      steps.push(
-        `Review ${advisory.length} advisory warning(s) (first at ${firstWarn}).`
-      );
-    }
-  }
-
-  if (blocking.length > 0 || advisory.length > 0) {
-    const verifyCmd = command === 'slice build'
-      ? 'slice doctor && slice build'
-      : 'slice doctor && slice build';
-    steps.push(`Re-run "${verifyCmd}" to verify all blocking errors are cleared.`);
-  }
-
-  return steps;
 }

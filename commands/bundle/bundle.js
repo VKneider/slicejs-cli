@@ -202,20 +202,37 @@ export async function cleanBundles() {
   }
 }
 
+import { emitJsonResult, reportAgenticError } from '../utils/DiagnosticReporter.js';
+
 /**
  * Subcommand: Bundle information
  */
-export async function bundleInfo() {
+export async function bundleInfo(options = {}) {
+  const asJson = Boolean(options?.json);
   const configPath = getDistPath(import.meta.url, 'bundles', 'bundle.config.json');
 
   try {
     if (!await fs.pathExists(configPath)) {
-      Print.warning('Bundle configuration not found');
-      Print.info('Run "slice build" to generate bundles');
-      return;
+      return reportAgenticError({
+        command: 'slice build info',
+        code: 'bundle.config-missing',
+        file: 'dist/bundles/bundle.config.json',
+        message: 'Bundle configuration not found.',
+        fix: 'Run "slice build" first to generate production bundles.',
+        json: asJson
+      });
     }
 
     const config = await fs.readJson(configPath);
+
+    if (asJson) {
+      emitJsonResult({
+        ok: true,
+        command: 'slice build info',
+        data: config
+      });
+      return true;
+    }
 
     Print.title('Bundle information');
     Print.newLine();
@@ -247,10 +264,15 @@ export async function bundleInfo() {
     for (const [key, bundle] of Object.entries(config.bundles.routes)) {
       console.log(`     ${key}: ${bundle.components.length} components, ${(bundle.size / 1024).toFixed(1)} KB`);
     }
-
+    return true;
   } catch (error) {
-    Print.error(`Error reading bundle information: ${error.message}`);
-    Print.stack(error);
-    throw error;
+    return reportAgenticError({
+      command: 'slice build info',
+      code: 'bundle.info-failed',
+      file: 'dist/bundles/bundle.config.json',
+      message: `Error reading bundle information: ${error.message}`,
+      fix: 'Run "slice build" to regenerate dist/bundles/bundle.config.json.',
+      json: asJson
+    });
   }
 }

@@ -16,6 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `route.missing-update`: app-owned dynamic leaf route views in `src/routes.js` that do not define
     `update()` (skipping persistent `MultiRoute` shells and registry components).
 - `slice doctor --json`: emits machine-readable `{ ok, summary, checks, findings, nextSteps }` output.
+- Unified agentic diagnostic layer (`commands/utils/DiagnosticReporter.js` + `commands/utils/tty.js`):
+  - `--json` support across `docs check`, `seo check`, `seo images`, `translator check`, `export --check/--dry-run`, `lint`, `typecheck`, `browse`, `skill status`, `build info`, and `version` (`--offline`).
+  - Automatic non-TTY fail-fast (`[cli.non-interactive]` + exact copy-pasteable flag command) on interactive prompts (`init`, `component create`, `component delete`, `get`, `sync`, `skill add`).
+  - Accurate non-zero exit codes whenever a command returns `false` or fails (`runWithVersionCheck`), and update notices routed to `stderr` + suppressed during `--json`/`--stdout`/non-TTY/CI runs.
+  - 1-based line numbers captured in `slice translator check` (`scanHtml`, `scanJs`, `scanRawHrefEntries`, `scanContentCalls`).
+
+### Fixed
+
+- `slice list` no longer overwrites `src/Components/components.js` with `{}` when `src/sliceConfig.json` is missing or invalid; exits `1` with `[config.missing]`/`[config.invalid-json]`.
+- `slice seo images` no longer crashes with `TypeError` in `path.basename(undefined)` when a route fails to capture.
+- `slice doctor` now surfaces missing external dependencies (`[deps.missing-external]`) as actionable findings instead of dropping `details`, and prints compact scan lines in non-TTY shells.
+- `slice start` error messages now report `${mode}` instead of hardcoding `development`, and readiness timeout no longer prints `READY` for an already-exited server.
+- `slice version` reports `offline`/`unknown` instead of `new` when the npm registry is unreachable.
 
 ### Changed
 

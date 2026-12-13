@@ -15,6 +15,7 @@ import { checkExport } from './checkExport.js';
 import { listFiles, writePage } from './files.js';
 import { writeClientRedirects, writeClientSpa404 } from './clientRedirects.js';
 import { detectHost, getHost } from './hosts/index.js';
+import { emitJsonResult, reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 
 function spaLabel(preset, spa) {
   if (!spa) return 'no (unknown routes -> 404.html)';
@@ -29,9 +30,12 @@ export default async function exportStatic(options = {}) {
   const checkOnly = Boolean(options.check);
   const dryRun = Boolean(options.dryRun);
   const keepComponents = Boolean(options.keepComponents);
+  const asJson = Boolean(options.json);
 
   try {
-    Print.warning('slice export is experimental; flags and output may change between releases.');
+    if (!asJson) {
+      Print.warning('slice export is experimental; flags and output may change between releases.');
+    }
 
     // `--check` only reads, so it can inspect any existing folder. Every write
     // path validates the target before touching it (a typo must not delete the
@@ -41,19 +45,46 @@ export default async function exportStatic(options = {}) {
       const preset = options.host ? getHost(options.host) : await detectHost(outDir);
       const explicitHost = options.host ? preset.id : null;
 
-      Print.title('Static export check');
+      if (!asJson) Print.title('Static export check');
       const { issues, warnings } = await checkExport(outDir, {
         keepComponents: options.keepComponents,
         preset,
         explicitHost
       });
-      for (const warning of warnings) Print.warning(warning);
-      if (issues.length > 0) {
-        for (const issue of issues) Print.error(issue);
-        return false;
-      }
-      Print.success(`Export looks valid: ${path.relative(projectRoot, outDir)}`);
-      return true;
+      const relOut = path.relative(projectRoot, outDir).replace(/\\/g, '/') || '.';
+      const findings = [
+        ...issues.map((message) => ({
+          severity: 'error',
+          code: 'export.check-failed',
+          file: relOut,
+          line: null,
+          component: 'Export',
+          prop: null,
+          message,
+          fix: `Fix the issue above and re-run "slice export --out ${relOut}" followed by "slice export --check --out ${relOut}".`
+        })),
+        ...warnings.map((message) => ({
+          severity: 'warning',
+          code: 'export.check-warning',
+          file: relOut,
+          line: null,
+          component: 'Export',
+          prop: null,
+          message,
+          fix: `Review the export warning in ${relOut}.`
+        }))
+      ];
+      const ok = issues.length === 0;
+      reportCommandGate({
+        ok,
+        command: 'slice export --check',
+        findings,
+        data: { outDir: relOut, host: preset.id },
+        successMessage: `Export looks valid: ${relOut}`,
+        json: asJson,
+        setExitCode: false
+      });
+      return ok;
     }
 
     const outDir = await resolveSafeOutDir(projectRoot, options.out);
@@ -100,6 +131,20 @@ export default async function exportStatic(options = {}) {
     const prerender = await buildPrerender(projectRoot, distDir, options);
 
     if (dryRun) {
+      if (asJson) {
+        emitJsonResult({
+          ok: true,
+          command: 'slice export --dry-run',
+          data: {
+            outDir: path.relative(projectRoot, outDir).replace(/\\/g, '/'),
+            distDir: path.relative(projectRoot, distDir).replace(/\\/g, '/'),
+            host: preset.id,
+            prerenderedRoutes: prerender ? prerender.pages.size : 0,
+            localeRedirects: prerender ? prerender.seo.redirects.length : 0
+          }
+        });
+        return true;
+      }
       Print.title('Static export (dry run)');
       Print.info(`Would write ${path.relative(projectRoot, outDir)} from ${path.relative(projectRoot, distDir)}.`);
       Print.info(`Host rules: ${preset.id}`);
