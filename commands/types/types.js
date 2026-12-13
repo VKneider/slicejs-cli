@@ -32,6 +32,16 @@ const literalValueFromAst = (node) => {
   if (node.type === 'NullLiteral') {
     return null;
   }
+  if (node.type === 'TemplateLiteral' && (node.expressions || []).length === 0) {
+    return node.quasis?.[0]?.value?.cooked ?? node.quasis?.[0]?.value?.raw ?? '';
+  }
+  if (
+    node.type === 'UnaryExpression' &&
+    (node.operator === '-' || node.operator === '+') &&
+    node.argument?.type === 'NumericLiteral'
+  ) {
+    return node.operator === '-' ? -node.argument.value : +node.argument.value;
+  }
   return undefined;
 };
 
@@ -39,11 +49,505 @@ const keyNameFromAst = (keyNode) => {
   if (!keyNode) return null;
   if (keyNode.type === 'Identifier') return keyNode.name;
   if (keyNode.type === 'StringLiteral') return keyNode.value;
+  if (keyNode.type === 'NumericLiteral') return String(keyNode.value);
   return null;
 };
 
-const astNodeToValue = (node) => {
+// ============================================================
+// Static constant & relative-import resolver for `static props`
+// ============================================================
+
+const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// Tracks unresolved keys/spreads on partially-resolved plain objects across
+// modules (WeakMap keys are GC'd automatically once the pass finishes).
+const OBJECT_META_MAP = new WeakMap();
+
+const isValidStaticPropTypeValue = (value) => (
+  typeof value === 'string' ||
+  value === null ||
+  (Array.isArray(value) && value.length > 0 && value.every((entry) => typeof entry === 'string'))
+);
+
+const isObjectFreezeCall = (node) => (
+  node?.type === 'CallExpression' &&
+  node.callee?.type === 'MemberExpression' &&
+  !node.callee.computed &&
+  node.callee.object?.type === 'Identifier' &&
+  node.callee.object.name === 'Object' &&
+  keyNameFromAst(node.callee.property) === 'freeze' &&
+  node.arguments?.length >= 1
+);
+
+const resolveRelativeModuleFileSync = (fromFile, specifier) => {
+  if (!fromFile || typeof specifier !== 'string') return null;
+  if (!specifier.startsWith('./') && !specifier.startsWith('../')) return null;
+
+  const base = path.resolve(path.dirname(fromFile), specifier);
+  const candidates = [base, `${base}.js`, `${base}.mjs`, path.join(base, 'index.js')];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // ignore fs probe errors
+    }
+  }
+  return null;
+};
+
+const loadModuleStaticResolverSync = (targetFile, moduleCache) => {
+  if (!targetFile) return null;
+  const normalized = path.resolve(targetFile);
+  if (moduleCache.has(normalized)) {
+    return moduleCache.get(normalized);
+  }
+  // Insert placeholder before parsing to guard against circular imports.
+  moduleCache.set(normalized, null);
+
+  let source;
+  try {
+    source = fs.readFileSync(normalized, 'utf8');
+  } catch {
+    return null;
+  }
+
+  let ast;
+  try {
+    ast = parse(source, { sourceType: 'module', plugins: ['classProperties'] });
+  } catch {
+    return null;
+  }
+
+  const resolver = createStaticValueResolver(ast, normalized, moduleCache);
+  moduleCache.set(normalized, resolver);
+  return resolver;
+};
+
+const createStaticValueResolver = (ast, filePath = null, moduleCache = new Map()) => {
+  const localConsts = new Map();       // name -> AST node (or { kind: 'destructured', sourceNode, propKey })
+  const relativeImports = new Map();   // localName -> { specifier, importedName }
+  const namedExports = new Map();      // exportedName -> { localName } | { specifier, importedName }
+  const starReExports = [];            // relative specifiers from `export * from '...'`
+  let defaultExportNode = null;
+
+  const recordConstDeclarator = (decl) => {
+    if (!decl?.init) return;
+    if (decl.id?.type === 'Identifier') {
+      localConsts.set(decl.id.name, { kind: 'node', node: decl.init });
+    } else if (decl.id?.type === 'ObjectPattern') {
+      for (const prop of decl.id.properties || []) {
+        if (prop.type !== 'ObjectProperty' || prop.value?.type !== 'Identifier') continue;
+        const propKey = keyNameFromAst(prop.key);
+        if (!propKey) continue;
+        localConsts.set(prop.value.name, { kind: 'destructured', sourceNode: decl.init, propKey });
+      }
+    }
+  };
+
+  for (const stmt of ast?.program?.body || []) {
+    if (stmt.type === 'VariableDeclaration' && stmt.kind === 'const') {
+      for (const decl of stmt.declarations || []) {
+        recordConstDeclarator(decl);
+      }
+    } else if (stmt.type === 'ImportDeclaration') {
+      const specifier = stmt.source?.value;
+      if (typeof specifier !== 'string' || (!specifier.startsWith('./') && !specifier.startsWith('../'))) {
+        continue;
+      }
+      for (const spec of stmt.specifiers || []) {
+        if (spec.type === 'ImportSpecifier') {
+          relativeImports.set(spec.local.name, {
+            specifier,
+            importedName: keyNameFromAst(spec.imported)
+          });
+        } else if (spec.type === 'ImportDefaultSpecifier') {
+          relativeImports.set(spec.local.name, {
+            specifier,
+            importedName: 'default'
+          });
+        } else if (spec.type === 'ImportNamespaceSpecifier') {
+          relativeImports.set(spec.local.name, {
+            specifier,
+            importedName: '*'
+          });
+        }
+      }
+    } else if (stmt.type === 'ExportNamedDeclaration') {
+      if (stmt.declaration?.type === 'VariableDeclaration' && stmt.declaration.kind === 'const') {
+        for (const decl of stmt.declaration.declarations || []) {
+          recordConstDeclarator(decl);
+          if (decl.id?.type === 'Identifier') {
+            namedExports.set(decl.id.name, { localName: decl.id.name });
+          } else if (decl.id?.type === 'ObjectPattern') {
+            for (const prop of decl.id.properties || []) {
+              if (prop.type === 'ObjectProperty' && prop.value?.type === 'Identifier') {
+                namedExports.set(prop.value.name, { localName: prop.value.name });
+              }
+            }
+          }
+        }
+      } else if (stmt.source?.value) {
+        const specifier = stmt.source.value;
+        if (specifier.startsWith('./') || specifier.startsWith('../')) {
+          for (const spec of stmt.specifiers || []) {
+            if (spec.type === 'ExportSpecifier') {
+              const exportedName = keyNameFromAst(spec.exported);
+              const importedName = keyNameFromAst(spec.local);
+              if (exportedName && importedName) {
+                namedExports.set(exportedName, { specifier, importedName });
+              }
+            }
+          }
+        }
+      } else {
+        for (const spec of stmt.specifiers || []) {
+          if (spec.type === 'ExportSpecifier') {
+            const exportedName = keyNameFromAst(spec.exported);
+            const localName = keyNameFromAst(spec.local);
+            if (exportedName && localName) {
+              namedExports.set(exportedName, { localName });
+            }
+          }
+        }
+      }
+    } else if (stmt.type === 'ExportDefaultDeclaration') {
+      defaultExportNode = stmt.declaration;
+    } else if (stmt.type === 'ExportAllDeclaration') {
+      const specifier = stmt.source?.value;
+      if (typeof specifier === 'string' && (specifier.startsWith('./') || specifier.startsWith('../'))) {
+        starReExports.push(specifier);
+      }
+    }
+  }
+
+  const moduleKey = filePath ? path.resolve(filePath) : '<inline>';
+
+  const unwrapNode = (node) => {
+    let current = node;
+    while (current) {
+      if (isObjectFreezeCall(current)) {
+        current = current.arguments[0];
+        continue;
+      }
+      if (current.type === 'ParenthesizedExpression' || current.type === 'TSAsExpression' || current.type === 'TSTypeAssertion') {
+        current = current.expression;
+        continue;
+      }
+      break;
+    }
+    return current;
+  };
+
+  const resolveExport = (exportName, stack) => {
+    const cycleKey = `${moduleKey}::export::${exportName}`;
+    if (stack.has(cycleKey)) return { resolved: false, value: undefined };
+    const nextStack = new Set(stack);
+    nextStack.add(cycleKey);
+
+    if (exportName === 'default') {
+      if (!defaultExportNode) return { resolved: false, value: undefined };
+      return resolveNode(defaultExportNode, nextStack);
+    }
+
+    if (exportName === '*') {
+      const ns = {};
+      for (const name of namedExports.keys()) {
+        const res = resolveExport(name, nextStack);
+        if (res.resolved) ns[name] = res.value;
+      }
+      for (const specifier of starReExports) {
+        const target = resolveRelativeModuleFileSync(filePath, specifier);
+        const child = loadModuleStaticResolverSync(target, moduleCache);
+        if (!child) continue;
+        const childNs = child.resolveExport('*', nextStack);
+        if (childNs.resolved && isPlainObject(childNs.value)) {
+          for (const [k, v] of Object.entries(childNs.value)) {
+            if (!(k in ns)) ns[k] = v;
+          }
+        }
+      }
+      return { resolved: true, value: ns };
+    }
+
+    const entry = namedExports.get(exportName);
+    if (entry) {
+      if (entry.localName) {
+        return resolveIdentifier(entry.localName, nextStack);
+      }
+      if (entry.specifier) {
+        const target = resolveRelativeModuleFileSync(filePath, entry.specifier);
+        const child = loadModuleStaticResolverSync(target, moduleCache);
+        return child ? child.resolveExport(entry.importedName, nextStack) : { resolved: false, value: undefined };
+      }
+    }
+
+    for (const specifier of starReExports) {
+      const target = resolveRelativeModuleFileSync(filePath, specifier);
+      const child = loadModuleStaticResolverSync(target, moduleCache);
+      if (!child) continue;
+      const res = child.resolveExport(exportName, nextStack);
+      if (res.resolved) return res;
+    }
+
+    return { resolved: false, value: undefined };
+  };
+
+  const resolveIdentifier = (name, stack) => {
+    if (name === 'undefined') return { resolved: true, value: undefined };
+    const cycleKey = `${moduleKey}::id::${name}`;
+    if (stack.has(cycleKey)) return { resolved: false, value: undefined };
+    const nextStack = new Set(stack);
+    nextStack.add(cycleKey);
+
+    const local = localConsts.get(name);
+    if (local) {
+      if (local.kind === 'node') {
+        return resolveNode(local.node, nextStack);
+      }
+      if (local.kind === 'destructured') {
+        const objRes = resolveNode(local.sourceNode, nextStack);
+        if (objRes.resolved && isPlainObject(objRes.value) && Object.prototype.hasOwnProperty.call(objRes.value, local.propKey)) {
+          return { resolved: true, value: objRes.value[local.propKey] };
+        }
+        return { resolved: false, value: undefined };
+      }
+    }
+
+    const imp = relativeImports.get(name);
+    if (imp) {
+      const target = resolveRelativeModuleFileSync(filePath, imp.specifier);
+      const child = loadModuleStaticResolverSync(target, moduleCache);
+      if (!child) return { resolved: false, value: undefined };
+      return child.resolveExport(imp.importedName, nextStack);
+    }
+
+    return { resolved: false, value: undefined };
+  };
+
+  const resolveNode = (rawNode, stack = new Set(), scope = null) => {
+    const node = unwrapNode(rawNode);
+    if (!node) return { resolved: false, value: undefined };
+
+    const literal = literalValueFromAst(node);
+    if (literal !== undefined || node.type === 'NullLiteral') {
+      return { resolved: true, value: literal };
+    }
+
+    if (node.type === 'TemplateLiteral') {
+      const quasis = node.quasis || [];
+      const expressions = node.expressions || [];
+      let out = '';
+      for (let i = 0; i < quasis.length; i++) {
+        out += quasis[i]?.value?.cooked ?? quasis[i]?.value?.raw ?? '';
+        if (i < expressions.length) {
+          const exprRes = resolveNode(expressions[i], stack, scope);
+          if (
+            !exprRes.resolved ||
+            (typeof exprRes.value !== 'string' && typeof exprRes.value !== 'number' && typeof exprRes.value !== 'boolean')
+          ) {
+            return { resolved: false, value: undefined };
+          }
+          out += String(exprRes.value);
+        }
+      }
+      return { resolved: true, value: out };
+    }
+
+    if (node.type === 'Identifier') {
+      if (scope && scope.has(node.name)) {
+        return { resolved: true, value: scope.get(node.name) };
+      }
+      return resolveIdentifier(node.name, stack);
+    }
+
+    if (
+      node.type === 'CallExpression' &&
+      node.callee?.type === 'MemberExpression' &&
+      !node.callee.computed
+    ) {
+      const method = keyNameFromAst(node.callee.property);
+      if (
+        node.callee.object?.type === 'Identifier' &&
+        node.callee.object.name === 'Object' &&
+        (method === 'keys' || method === 'values') &&
+        node.arguments?.length >= 1
+      ) {
+        const argRes = resolveNode(node.arguments[0], stack, scope);
+        if (isPlainObject(argRes.value)) {
+          const argMeta = OBJECT_META_MAP.get(argRes.value);
+          if (method === 'keys' && !argMeta?.unresolvedSpread) {
+            return { resolved: true, value: Object.keys(argRes.value) };
+          }
+          if (method === 'values' && argRes.resolved) {
+            return { resolved: true, value: Object.values(argRes.value) };
+          }
+        }
+        return { resolved: false, value: undefined };
+      }
+
+      if (method === 'concat' || method === 'map' || method === 'flatMap') {
+        const recvRes = resolveNode(node.callee.object, stack, scope);
+        if (recvRes.resolved && Array.isArray(recvRes.value)) {
+          if (method === 'concat') {
+            const out = [...recvRes.value];
+            for (const arg of node.arguments || []) {
+              const argRes = resolveNode(arg, stack, scope);
+              if (!argRes.resolved) return { resolved: false, value: undefined };
+              if (Array.isArray(argRes.value)) out.push(...argRes.value);
+              else out.push(argRes.value);
+            }
+            return { resolved: true, value: out };
+          }
+          const cb = node.arguments?.[0];
+          if (
+            cb?.type === 'ArrowFunctionExpression' &&
+            cb.body?.type !== 'BlockStatement' &&
+            cb.params?.length >= 1 &&
+            cb.params?.length <= 2 &&
+            cb.params.every((p) => p.type === 'Identifier')
+          ) {
+            const itemParam = cb.params[0].name;
+            const indexParam = cb.params[1]?.name || null;
+            const out = [];
+            for (let i = 0; i < recvRes.value.length; i++) {
+              const childScope = new Map(scope || []);
+              childScope.set(itemParam, recvRes.value[i]);
+              if (indexParam) childScope.set(indexParam, i);
+              const elemRes = resolveNode(cb.body, stack, childScope);
+              if (!elemRes.resolved) return { resolved: false, value: undefined };
+              if (method === 'flatMap' && Array.isArray(elemRes.value)) {
+                out.push(...elemRes.value);
+              } else {
+                out.push(elemRes.value);
+              }
+            }
+            return { resolved: true, value: out };
+          }
+        }
+      }
+      return { resolved: false, value: undefined };
+    }
+
+    if (node.type === 'MemberExpression') {
+      const objRes = resolveNode(node.object, stack, scope);
+      if (!objRes.resolved || objRes.value === null || typeof objRes.value !== 'object') {
+        return { resolved: false, value: undefined };
+      }
+      let propKey = null;
+      if (node.computed) {
+        const keyRes = resolveNode(node.property, stack, scope);
+        if (!keyRes.resolved || (typeof keyRes.value !== 'string' && typeof keyRes.value !== 'number')) {
+          return { resolved: false, value: undefined };
+        }
+        propKey = String(keyRes.value);
+      } else {
+        propKey = keyNameFromAst(node.property);
+      }
+      if (propKey === null || !Object.prototype.hasOwnProperty.call(objRes.value, propKey)) {
+        return { resolved: false, value: undefined };
+      }
+      return { resolved: true, value: objRes.value[propKey] };
+    }
+
+    if (node.type === 'ArrayExpression') {
+      const out = [];
+      let allResolved = true;
+      for (const element of node.elements || []) {
+        if (!element) continue;
+        if (element.type === 'SpreadElement') {
+          const spreadRes = resolveNode(element.argument, stack, scope);
+          if (spreadRes.resolved && Array.isArray(spreadRes.value)) {
+            out.push(...spreadRes.value);
+          } else {
+            allResolved = false;
+          }
+          continue;
+        }
+        const elemRes = resolveNode(element, stack, scope);
+        if (elemRes.resolved) {
+          out.push(elemRes.value);
+        } else {
+          allResolved = false;
+        }
+      }
+      return { resolved: allResolved, value: out };
+    }
+
+    if (node.type === 'ObjectExpression') {
+      const out = {};
+      const unresolvedKeys = new Set();
+      let unresolvedSpread = false;
+      let allResolved = true;
+      for (const property of node.properties || []) {
+        if (property.type === 'SpreadElement') {
+          const spreadRes = resolveNode(property.argument, stack, scope);
+          if (spreadRes.resolved && isPlainObject(spreadRes.value)) {
+            Object.assign(out, spreadRes.value);
+          } else if (isPlainObject(spreadRes.value)) {
+            Object.assign(out, spreadRes.value);
+            const spreadMeta = OBJECT_META_MAP.get(spreadRes.value);
+            if (spreadMeta?.unresolvedSpread) unresolvedSpread = true;
+            if (spreadMeta?.unresolvedKeys) {
+              for (const k of spreadMeta.unresolvedKeys) unresolvedKeys.add(k);
+            }
+            allResolved = false;
+          } else {
+            unresolvedSpread = true;
+            allResolved = false;
+          }
+          continue;
+        }
+        if (property.type !== 'ObjectProperty') continue;
+        let key;
+        if (property.computed) {
+          const keyRes = resolveNode(property.key, stack, scope);
+          if (!keyRes.resolved || (typeof keyRes.value !== 'string' && typeof keyRes.value !== 'number')) {
+            unresolvedSpread = true;
+            allResolved = false;
+            continue;
+          }
+          key = String(keyRes.value);
+        } else {
+          key = keyNameFromAst(property.key);
+        }
+        if (!key) continue;
+        const valRes = resolveNode(property.value, stack, scope);
+        if (valRes.resolved) {
+          out[key] = valRes.value;
+          unresolvedKeys.delete(key);
+        } else {
+          if (valRes.value !== undefined) {
+            out[key] = valRes.value;
+          }
+          unresolvedKeys.add(key);
+          allResolved = false;
+        }
+      }
+      const objectMeta = { unresolvedKeys, unresolvedSpread };
+      OBJECT_META_MAP.set(out, objectMeta);
+      return { resolved: allResolved, value: out, objectMeta };
+    }
+
+    return { resolved: false, value: undefined };
+  };
+
+  return {
+    unwrapNode,
+    resolveNode,
+    resolveExport,
+    resolveIdentifier,
+    getObjectMeta: (obj) => OBJECT_META_MAP.get(obj) || null
+  };
+};
+
+const astNodeToValue = (node, resolver = null) => {
   if (!node) return undefined;
+  if (resolver) {
+    const res = resolver.resolveNode(node);
+    return res.value;
+  }
 
   const literal = literalValueFromAst(node);
   if (literal !== undefined || (node && node.type === 'NullLiteral')) {
@@ -73,13 +577,24 @@ const astNodeToValue = (node) => {
   return undefined;
 };
 
+const normalizePropType = (rawType) => {
+  if (typeof rawType === 'string') {
+    return rawType.toLowerCase();
+  }
+  if (Array.isArray(rawType) && rawType.length > 0 && rawType.every((entry) => typeof entry === 'string')) {
+    const unique = Array.from(new Set(rawType.map((entry) => entry.toLowerCase())));
+    return unique.length === 1 ? unique[0] : unique;
+  }
+  return 'any';
+};
+
 const normalizePropConfig = (rawConfig) => {
   if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
     return { type: 'any', required: false };
   }
 
   const config = {
-    type: typeof rawConfig.type === 'string' ? rawConfig.type.toLowerCase() : 'any',
+    type: normalizePropType(rawConfig.type),
     required: rawConfig.required === true
   };
 
@@ -102,8 +617,8 @@ const normalizePropConfig = (rawConfig) => {
   return config;
 };
 
-const extractStaticPropsFromObjectExpression = (objectExpressionNode) => {
-  const raw = astNodeToValue(objectExpressionNode);
+const extractStaticPropsFromObjectExpression = (objectExpressionNode, resolver = null) => {
+  const raw = astNodeToValue(objectExpressionNode, resolver);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
 
   const props = {};
@@ -513,17 +1028,22 @@ const parseComponentsRegistry = (content, filePath) => {
   }
 };
 
-// The prop metadata the type generator has to read from the AST. Anything
-// computed (a constant, a function call) is invisible to it: the prop silently
-// degrades to `any` and loses autocomplete, with no error anywhere.
+// The prop metadata the type generator has to read from the AST. Static literals,
+// local `const` bindings, and relative `export const` / `export default` imports
+// are resolved automatically; anything genuinely dynamic (runtime calls, mutable
+// `let`/`var`, external imports, cyclic refs) degrades to `any` and is flagged here.
 const TYPE_METADATA_FIELDS = new Set(['type', 'allowedValues', 'schema', 'items']);
 
 
 /**
- * Prop metadata written as an expression instead of a literal.
+ * Prop metadata written as an unresolvable dynamic expression.
+ * Resolves literals, local `const` declarations, and relative imports first.
+ * @param {string} source
+ * @param {string|null} [filePath]
+ * @param {Map<string, any>} [moduleCache]
  * @returns {{prop: string, field: string}[]}
  */
-export const findComputedPropFields = (source) => {
+export const findComputedPropFields = (source, filePath = null, moduleCache = new Map()) => {
   let ast;
   try {
     ast = parse(source, { sourceType: 'module', plugins: ['classProperties'] });
@@ -531,77 +1051,249 @@ export const findComputedPropFields = (source) => {
     return []; // the syntax error is reported elsewhere
   }
 
-  let propsObject = null;
-  const issues = [];
+  let propsNode = null;
   traverse.default(ast, {
     ClassProperty(pathRef) {
       const node = pathRef.node;
-      if (!node.static || keyNameFromAst(node.key) !== "props") return;
-      if (node.value?.type === "ObjectExpression") {
-        propsObject = node.value;
-      } else if (node.value) {
-        // `static props = SHARED`: nothing to read at all.
-        issues.push({ prop: "props", field: "metadata" });
+      if (!node.static || keyNameFromAst(node.key) !== 'props') return;
+      if (node.value) {
+        propsNode = node.value;
       }
     }
   });
-  if (!propsObject) return issues;
-  const isLiteral = (node) => literalValueFromAst(node) !== undefined || node?.type === 'NullLiteral';
+  if (!propsNode) return [];
 
-  const inspectConfig = (propPath, configNode) => {
-    if (configNode?.type !== 'ObjectExpression') {
+  const resolver = createStaticValueResolver(ast, filePath, moduleCache);
+  const issues = [];
+
+  const inspectResolvedConfig = (propPath, configObj) => {
+    if (!isPlainObject(configObj)) {
       issues.push({ prop: propPath, field: 'metadata' });
       return;
     }
+    const meta = resolver.getObjectMeta(configObj);
+    const unresolvedKeys = meta?.unresolvedKeys || new Set();
+    if (meta?.unresolvedSpread) {
+      issues.push({ prop: propPath, field: 'metadata' });
+    }
 
-    for (const property of configNode.properties || []) {
-      if (property.type !== 'ObjectProperty') continue;
-      const field = keyNameFromAst(property.key);
-      if (!TYPE_METADATA_FIELDS.has(field)) continue;
-
-      const value = property.value;
-
-      if (field === 'type' && !isLiteral(value)) {
-        issues.push({ prop: propPath, field });
+    for (const field of TYPE_METADATA_FIELDS) {
+      if (unresolvedKeys.has(field)) {
+        if (field === 'schema' || field === 'items') {
+          const nested = configObj[field];
+          if (isPlainObject(nested)) {
+            if (field === 'items') {
+              inspectResolvedConfig(`${propPath}.items`, nested);
+            } else {
+              for (const [k, v] of Object.entries(nested)) {
+                inspectResolvedConfig(`${propPath}.${k}`, v);
+              }
+              const nestedMeta = resolver.getObjectMeta(nested);
+              if (nestedMeta?.unresolvedKeys) {
+                for (const k of nestedMeta.unresolvedKeys) {
+                  if (!(k in nested)) {
+                    issues.push({ prop: `${propPath}.${k}`, field: 'metadata' });
+                  }
+                }
+              }
+            }
+          } else {
+            issues.push({ prop: `${propPath}.${field}`, field: 'metadata' });
+          }
+        } else {
+          issues.push({ prop: propPath, field });
+        }
         continue;
       }
 
-      if (field === 'allowedValues' && !(value.type === 'ArrayExpression'
-        && (value.elements || []).every((element) => !element || isLiteral(element)))) {
-        issues.push({ prop: propPath, field });
+      if (!(field in configObj)) continue;
+      const val = configObj[field];
+
+      if (field === 'type') {
+        if (!isValidStaticPropTypeValue(val)) {
+          issues.push({ prop: propPath, field: 'type' });
+        }
         continue;
       }
 
-      if (field === 'schema' || field === 'items') {
-        if (value.type !== 'ObjectExpression') {
-          // A computed map (`schema: SHARED`, `items: FIELD`): say which path.
-          issues.push({ prop: `${propPath}.${field}`, field: 'metadata' });
+      if (field === 'allowedValues') {
+        if (!Array.isArray(val)) {
+          issues.push({ prop: propPath, field: 'allowedValues' });
+        }
+        continue;
+      }
+
+      if (field === 'items') {
+        inspectResolvedConfig(`${propPath}.items`, val);
+        continue;
+      }
+
+      if (field === 'schema') {
+        if (!isPlainObject(val)) {
+          issues.push({ prop: `${propPath}.schema`, field: 'metadata' });
           continue;
         }
-
-        if (field === 'items') {
-          // `items` is a single prop config, not a map of them.
-          inspectConfig(`${propPath}.items`, value);
-          continue;
-        }
-
-        for (const nested of value.properties || []) {
-          if (nested.type !== 'ObjectProperty') continue;
-          inspectConfig(`${propPath}.${keyNameFromAst(nested.key)}`, nested.value);
+        for (const [nestedName, nestedVal] of Object.entries(val)) {
+          inspectResolvedConfig(`${propPath}.${nestedName}`, nestedVal);
         }
       }
     }
   };
 
-  for (const property of propsObject.properties || []) {
-    if (property.type !== 'ObjectProperty') continue;
-    inspectConfig(keyNameFromAst(property.key), property.value);
+  const inspectConfigNode = (propPath, rawConfigNode) => {
+    const configNode = resolver.unwrapNode(rawConfigNode);
+    if (configNode?.type !== 'ObjectExpression') {
+      const resolved = resolver.resolveNode(rawConfigNode);
+      if (isPlainObject(resolved.value)) {
+        inspectResolvedConfig(propPath, resolved.value);
+        return;
+      }
+      issues.push({ prop: propPath, field: 'metadata' });
+      return;
+    }
+
+    for (const property of configNode.properties || []) {
+      if (property.type === 'SpreadElement') {
+        const spreadRes = resolver.resolveNode(property.argument);
+        if (!isPlainObject(spreadRes.value)) {
+          issues.push({ prop: propPath, field: 'metadata' });
+        } else if (!spreadRes.resolved) {
+          inspectResolvedConfig(propPath, spreadRes.value);
+        }
+        continue;
+      }
+      if (property.type !== 'ObjectProperty') continue;
+      const field = property.computed
+        ? (() => {
+            const k = resolver.resolveNode(property.key);
+            return k.resolved && (typeof k.value === 'string' || typeof k.value === 'number') ? String(k.value) : null;
+          })()
+        : keyNameFromAst(property.key);
+      if (!field || !TYPE_METADATA_FIELDS.has(field)) continue;
+
+      const value = property.value;
+
+      if (field === 'type') {
+        const res = resolver.resolveNode(value);
+        if (!res.resolved || !isValidStaticPropTypeValue(res.value)) {
+          issues.push({ prop: propPath, field });
+        }
+        continue;
+      }
+
+      if (field === 'allowedValues') {
+        const res = resolver.resolveNode(value);
+        if (!res.resolved || !Array.isArray(res.value)) {
+          issues.push({ prop: propPath, field });
+        }
+        continue;
+      }
+
+      if (field === 'schema' || field === 'items') {
+        const unwrapped = resolver.unwrapNode(value);
+        if (unwrapped?.type === 'ObjectExpression') {
+          if (field === 'items') {
+            inspectConfigNode(`${propPath}.items`, unwrapped);
+          } else {
+            for (const nested of unwrapped.properties || []) {
+              if (nested.type === 'SpreadElement') {
+                const spreadRes = resolver.resolveNode(nested.argument);
+                if (!isPlainObject(spreadRes.value)) {
+                  issues.push({ prop: `${propPath}.schema`, field: 'metadata' });
+                } else {
+                  for (const [k, v] of Object.entries(spreadRes.value)) {
+                    inspectResolvedConfig(`${propPath}.${k}`, v);
+                  }
+                }
+                continue;
+              }
+              if (nested.type !== 'ObjectProperty') continue;
+              const nestedKey = nested.computed
+                ? (() => {
+                    const k = resolver.resolveNode(nested.key);
+                    return k.resolved ? String(k.value) : null;
+                  })()
+                : keyNameFromAst(nested.key);
+              if (nestedKey) {
+                inspectConfigNode(`${propPath}.${nestedKey}`, nested.value);
+              }
+            }
+          }
+          continue;
+        }
+
+        const res = resolver.resolveNode(value);
+        if (!isPlainObject(res.value)) {
+          issues.push({ prop: `${propPath}.${field}`, field: 'metadata' });
+          continue;
+        }
+        if (field === 'items') {
+          inspectResolvedConfig(`${propPath}.items`, res.value);
+        } else {
+          for (const [k, v] of Object.entries(res.value)) {
+            inspectResolvedConfig(`${propPath}.${k}`, v);
+          }
+        }
+      }
+    }
+  };
+
+  const unwrappedProps = resolver.unwrapNode(propsNode);
+  if (unwrappedProps?.type === 'ObjectExpression') {
+    for (const property of unwrappedProps.properties || []) {
+      if (property.type === 'SpreadElement') {
+        const spreadRes = resolver.resolveNode(property.argument);
+        if (!isPlainObject(spreadRes.value)) {
+          issues.push({ prop: 'props', field: 'metadata' });
+        } else {
+          for (const [k, v] of Object.entries(spreadRes.value)) {
+            inspectResolvedConfig(k, v);
+          }
+        }
+        continue;
+      }
+      if (property.type !== 'ObjectProperty') continue;
+      let propKey;
+      if (property.computed) {
+        const k = resolver.resolveNode(property.key);
+        if (!k.resolved || (typeof k.value !== 'string' && typeof k.value !== 'number')) {
+          issues.push({ prop: 'props', field: 'metadata' });
+          continue;
+        }
+        propKey = String(k.value);
+      } else {
+        propKey = keyNameFromAst(property.key);
+      }
+      if (!propKey) continue;
+      inspectConfigNode(propKey, property.value);
+    }
+    return issues;
   }
 
+  // `static props = SHARED` (identifier, member access, imported const, etc.)
+  const resolvedProps = resolver.resolveNode(propsNode);
+  if (!isPlainObject(resolvedProps.value)) {
+    issues.push({ prop: 'props', field: 'metadata' });
+    return issues;
+  }
+  const rootMeta = resolver.getObjectMeta(resolvedProps.value);
+  if (rootMeta?.unresolvedSpread) {
+    issues.push({ prop: 'props', field: 'metadata' });
+  }
+  for (const [propName, propConfig] of Object.entries(resolvedProps.value)) {
+    inspectResolvedConfig(propName, propConfig);
+  }
+  if (rootMeta?.unresolvedKeys) {
+    for (const k of rootMeta.unresolvedKeys) {
+      if (!(k in resolvedProps.value)) {
+        issues.push({ prop: k, field: 'metadata' });
+      }
+    }
+  }
   return issues;
 };
 
-const extractStaticPropsFromSource = (source, filePath) => {
+const extractStaticPropsFromSource = (source, filePath = null, moduleCache = new Map()) => {
   let ast;
   try {
     ast = parse(source, {
@@ -615,22 +1307,36 @@ const extractStaticPropsFromSource = (source, filePath) => {
     return null;
   }
 
-  let staticPropsObject = null;
+  let staticPropsNode = null;
   traverse.default(ast, {
     ClassProperty(pathRef) {
       const node = pathRef.node;
       if (!node.static || !node.key || keyNameFromAst(node.key) !== 'props') return;
-      if (node.value && node.value.type === 'ObjectExpression') {
-        staticPropsObject = node.value;
+      if (node.value) {
+        staticPropsNode = node.value;
       }
     }
   });
 
-  if (!staticPropsObject) return null;
-  return extractStaticPropsFromObjectExpression(staticPropsObject);
+  if (!staticPropsNode) return null;
+  const resolver = createStaticValueResolver(ast, filePath, moduleCache);
+  return extractStaticPropsFromObjectExpression(staticPropsNode, resolver);
 };
 
 const typeFromProp = (propMeta) => {
+  if (Array.isArray(propMeta.type)) {
+    const allowedValues = Array.isArray(propMeta.allowedValues) ? propMeta.allowedValues : [];
+    const parts = propMeta.type.map((memberType) => {
+      const branchAllowed = allowedValues.filter((value) => typeof value === memberType);
+      return typeFromProp({
+        ...propMeta,
+        type: memberType,
+        allowedValues: branchAllowed.length > 0 ? branchAllowed : undefined
+      });
+    });
+    return Array.from(new Set(parts)).join(' | ') || 'unknown';
+  }
+
   if (propMeta.type === 'object' && propMeta.schema && typeof propMeta.schema === 'object') {
     const schemaEntries = Object.entries(sortKeys(propMeta.schema));
     const inner = schemaEntries
@@ -983,6 +1689,7 @@ const readCategoryPathFromConfig = async (configPath, category) => {
 const loadComponentStaticProps = async ({ projectRoot, registryMap }) => {
   const configPath = getConfigPath(import.meta.url, projectRoot);
   const categoryPathCache = new Map();
+  const moduleCache = new Map();
   const componentPropsMap = {};
   let skippedCount = 0;
   let processedCount = 0;
@@ -1014,7 +1721,7 @@ const loadComponentStaticProps = async ({ projectRoot, registryMap }) => {
       continue;
     }
 
-    const props = extractStaticPropsFromSource(source, componentFile);
+    const props = extractStaticPropsFromSource(source, componentFile, moduleCache);
     if (props) {
       componentPropsMap[componentName] = props;
       processedCount++;
@@ -1022,11 +1729,11 @@ const loadComponentStaticProps = async ({ projectRoot, registryMap }) => {
       componentPropsMap[componentName] = { [DYNAMIC_FALLBACK_PROP]: { type: 'any', required: false } };
     }
 
-    // Anything computed in the metadata is invisible to this generator: warn
-    // instead of silently emitting `any`.
-    for (const issue of findComputedPropFields(source)) {
+    // Anything genuinely dynamic/unresolvable in the metadata is flagged instead
+    // of silently emitting `any`.
+    for (const issue of findComputedPropFields(source, componentFile, moduleCache)) {
       const field = issue.field === 'metadata' ? 'definition' : issue.field;
-      Print.warning(`${componentName}.${issue.prop}: ${field} is computed, not a literal — the generated type falls back to any`);
+      Print.warning(`${componentName}.${issue.prop}: ${field} is computed dynamically and cannot be resolved statically — the generated type falls back to any`);
     }
   }
 
@@ -1133,6 +1840,7 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
   }
 
   const REGISTRY_CATEGORIES = new Set(['Visual', 'Service']);
+  const moduleCache = new Map();
 
   for (const [componentName, category] of Object.entries(registryMap)) {
     const categoryPathValue = categoryPath(category);
@@ -1300,11 +2008,11 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
         });
       }
     }
-    const props = extractStaticPropsFromSource(source, componentFile);
-    if (!props) continue;
-    checkedCount++;
+    const props = extractStaticPropsFromSource(source, componentFile, moduleCache);
+    const computedFields = findComputedPropFields(source, componentFile, moduleCache);
+    if (!props && computedFields.length === 0) continue;
+    if (props) checkedCount++;
 
-    const computedFields = findComputedPropFields(source);
     for (const issue of computedFields) {
       const field = issue.field === 'metadata' ? 'definition' : issue.field;
       warnings.push({
@@ -1313,10 +2021,12 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
         prop: issue.prop,
         file: relComponentFile,
         line: null,
-        message: `${field} is computed, not a literal. slice types generate reads the AST and cannot resolve it, so the prop degrades to any. Inline the value.`,
-        fix: `Inline literal values for \`static props.${issue.prop}\` in ${relComponentFile} so \`slice types generate\` emits concrete types.`
+        message: `${field} is computed dynamically and cannot be resolved statically. slice types generate cannot infer it, so the prop degrades to any. Use a literal, top-level const, or relative const export.`,
+        fix: `Replace the dynamic expression on \`static props.${issue.prop}\` in ${relComponentFile} with a literal, top-level \`const\`, or relative \`export const\` so \`slice types generate\` emits concrete types.`
       });
     }
+
+    if (!props) continue;
 
     for (const [prop, meta] of Object.entries(props)) {
       const err = (code, message, fix) => errors.push({ code, component: componentName, prop, file: relComponentFile, line: null, message, fix });
@@ -1329,46 +2039,48 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
           `Remove "${prop}" from \`static props\` in ${relComponentFile}; pass it directly to \`slice.build("${componentName}", { ${prop}: ... })\`.`
         );
       }
-      if (!PROP_VALID_TYPES.has(meta.type)) {
+      const propTypes = Array.isArray(meta.type) ? meta.type : [meta.type];
+      const invalidTypes = propTypes.filter((t) => !PROP_VALID_TYPES.has(t));
+      if (invalidTypes.length > 0) {
         err(
           'prop.invalid-type',
-          `unknown type "${meta.type}"`,
+          `unknown type "${invalidTypes.join(', ')}"`,
           `Change \`static props.${prop}.type\` in ${relComponentFile} to one of: ${Array.from(PROP_VALID_TYPES).join(', ')}.`
         );
       }
-      if (meta.schema && meta.type !== 'object') {
+      if (meta.schema && !propTypes.includes('object')) {
         err(
           'prop.schema-type-mismatch',
-          `has "schema" but type is "${meta.type}" (should be "object")`,
+          `has "schema" but type is "${propTypes.join(' | ')}" (should be "object")`,
           `Set \`static props.${prop}.type = 'object'\` (or remove \`schema\`) in ${relComponentFile}.`
         );
       }
-      if (meta.items && meta.type !== 'array') {
+      if (meta.items && !propTypes.includes('array')) {
         err(
           'prop.items-type-mismatch',
-          `has "items" but type is "${meta.type}" (should be "array")`,
+          `has "items" but type is "${propTypes.join(' | ')}" (should be "array")`,
           `Set \`static props.${prop}.type = 'array'\` (or remove \`items\`) in ${relComponentFile}.`
         );
       }
-      if (Array.isArray(meta.allowedValues) && meta.allowedValues.length > 0 && meta.type !== 'any') {
-        if (meta.allowedValues.some((v) => typeof v !== meta.type)) {
+      if (Array.isArray(meta.allowedValues) && meta.allowedValues.length > 0 && !propTypes.includes('any')) {
+        if (meta.allowedValues.some((v) => !propTypes.includes(typeof v))) {
           err(
             'prop.allowed-values-mismatch',
-            `allowedValues type mismatch (expected all ${meta.type})`,
-            `Ensure every item in \`static props.${prop}.allowedValues\` is a ${meta.type} in ${relComponentFile}.`
+            `allowedValues type mismatch (expected all ${propTypes.join(' | ')})`,
+            `Ensure every item in \`static props.${prop}.allowedValues\` matches ${propTypes.join(' | ')} in ${relComponentFile}.`
           );
         }
       }
 
       const typeIsComputed = computedFields.some((issue) => issue.prop === prop && issue.field === 'type');
-      if (meta.type === 'any' && !typeIsComputed) {
+      if (propTypes.includes('any') && !typeIsComputed) {
         warn(
           'prop.type-any',
           'uses type "any" — specify a concrete type',
           `Replace \`type: 'any'\` on \`static props.${prop}\` in ${relComponentFile} with a concrete type.`
         );
       }
-      if (meta.required && meta.type !== 'boolean') {
+      if (meta.required && !(propTypes.length === 1 && propTypes[0] === 'boolean')) {
         warn(
           'prop.required-no-default',
           'is required but has no default value',

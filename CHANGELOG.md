@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `slice types generate`, `slice doctor`, and `slice build` now statically resolve `static props` metadata from top-level `const` bindings, `Object.freeze(...)`, spreads, shorthands, computed keys, member access, `Object.keys`/`Object.values`, pure array transforms (`concat`/`map`/`flatMap` with template literals), union `type` arrays (e.g. `type: ['string', 'object']` → `string | Record<string, unknown>`), and relative `export const` / `export default` / `export *` re-export chains instead of degrading them to `any` and emitting false `[prop.computed-metadata]` warnings. Genuinely dynamic expressions and mutable `let`/`var` bindings still report `[prop.computed-metadata]`.
 - `slice list` no longer overwrites `src/Components/components.js` with `{}` when `src/sliceConfig.json` is missing or invalid; exits `1` with `[config.missing]`/`[config.invalid-json]`.
 - `slice seo images` no longer crashes with `TypeError` in `path.basename(undefined)` when a route fails to capture.
 - `slice doctor` now surfaces missing external dependencies (`[deps.missing-external]`) as actionable findings instead of dropping `details`, and prints compact scan lines in non-TTY shells.

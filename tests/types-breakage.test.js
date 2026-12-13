@@ -63,19 +63,21 @@ describe('parseComponentsRegistry — breakage', () => {
 });
 
 describe('extractStaticPropsFromSource — breakage', () => {
-  test('computed property keys are silently dropped', () => {
+  test('computed property keys from const resolve while dynamic computed keys are dropped', () => {
     const source = `
       const KEY = 'label';
       export default class Button extends HTMLElement {
         static props = {
           [KEY]: { type: 'string' },
+          [getDynamicKey()]: { type: 'boolean' },
           normal: { type: 'number' }
         };
       }
     `;
     const result = extractStaticPropsFromSource(source, '/test/Button.js');
     assert.equal(result.normal.type, 'number');
-    assert.equal(result.label, undefined);
+    assert.equal(result.label.type, 'string');
+    assert.equal(Object.keys(result).length, 2);
   });
 
   test('method shorthand in props is skipped', () => {
@@ -92,22 +94,23 @@ describe('extractStaticPropsFromSource — breakage', () => {
     assert.equal(result.normal.type, 'string');
   });
 
-  test('spread expressions lose the spread content', () => {
+  test('spread expressions from local const resolve while dynamic spreads are skipped', () => {
     const source = `
       const BASE = { value: { type: 'string' } };
       export default class Button extends HTMLElement {
         static props = {
           ...BASE,
+          ...getDynamicProps(),
           extra: { type: 'number' }
         };
       }
     `;
     const result = extractStaticPropsFromSource(source, '/test/Button.js');
-    assert.equal(result.value, undefined);
+    assert.equal(result.value.type, 'string');
     assert.equal(result.extra.type, 'number');
   });
 
-  test('shorthand property is silently dropped', () => {
+  test('shorthand property referencing a local const resolves cleanly', () => {
     const source = `
       const value = { type: 'string' };
       export default class Button extends HTMLElement {
@@ -115,7 +118,7 @@ describe('extractStaticPropsFromSource — breakage', () => {
       }
     `;
     const result = extractStaticPropsFromSource(source, '/test/Button.js');
-    assert.equal(result, null);
+    assert.deepEqual(result.value, { type: 'string', required: false });
   });
 
   test('null literal as prop value becomes type any', () => {
