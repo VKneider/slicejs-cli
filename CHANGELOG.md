@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `slice doctor` and `slice build` AST validation (`componentAudit` + `ProjectValidation`) now report:
+  - `component.unsafe-innerhtml-clear`: clearing a container with `.innerHTML = ""` inside an app-owned
+    component that calls `slice.build()` without calling `destroyByContainer()` / `swapChildren()` for
+    that target.
+  - `route.missing-update`: app-owned dynamic leaf route views in `src/routes.js` that do not define
+    `update()` (skipping persistent `MultiRoute` shells and registry components).
+- `slice doctor --json`: emits machine-readable `{ ok, summary, checks, findings, nextSteps }` output.
+
+### Changed
+
+- **Agentic diagnostics by default** across `slice doctor`, `slice build`, and `slice docs check`:
+  blocking errors and advisory warnings now print exact `file:line` locations, stable rule codes
+  (`[code]`), concrete `→ Fix:` remediation hints, and a prioritized numbered `How to proceed` section
+  instead of truncating findings behind `… N more`.
+
 ## [4.6.2] - 2026-11-18
 
 ### Fixed

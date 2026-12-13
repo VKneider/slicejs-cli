@@ -8,7 +8,15 @@ import { getProjectRoot, getSrcPath, getApiPath, getConfigPath, getPath, getComp
 import { resolvePackageManager, installCommand } from '../utils/PackageManager.js';
 import updateManager from '../utils/updateManager.js';
 import { parseComponentsRegistry } from '../types/types.js';
-import { validateConfigRules, validateProject, validateServerEntry, classifyValidation, describeIssue } from '../utils/ProjectValidation.js';
+import {
+    validateConfigRules,
+    validateProject,
+    validateServerEntry,
+    classifyValidation,
+    describeIssue,
+    formatAgenticIssue,
+    buildAgenticNextSteps
+} from '../utils/ProjectValidation.js';
 import { loadConfigSchema, validateAgainstSchema } from '../utils/sliceConfigSchema.js';
 import { rangeMismatch } from '../utils/semver.js';
 import { parse as parseModule } from '@babel/parser';
@@ -251,7 +259,16 @@ async function checkConfig() {
             return {
                 pass: false,
                 message: `sliceConfig.json would build a broken bundle: ${ruleProblems[0].path}`,
-                suggestion: ruleProblems.map((problem) => `${problem.path} ${problem.message}`).join('\n')
+                suggestion: ruleProblems.map((problem) => `${problem.path} ${problem.message}`).join('\n'),
+                findings: ruleProblems.map((problem) => ({
+                    severity: 'error',
+                    code: problem.code || 'config.invalid-rule',
+                    file: problem.file || 'src/sliceConfig.json',
+                    line: problem.line ?? null,
+                    component: problem.path,
+                    message: `${problem.path} ${problem.message}`,
+                    fix: problem.fix || 'Fix src/sliceConfig.json and re-run "slice doctor".'
+                }))
             };
         }
 
@@ -482,8 +499,9 @@ async function checkComponents() {
                 suggestion: blocking
                     .slice(0, 5)
                     .map(describeIssue)
-                    .join('\n') + (blocking.length > 5 ? `\n… ${blocking.length - 5} more (run "slice build" for the full list)` : ''),
-                issues: blocking
+                    .join('\n') + (blocking.length > 5 ? `\n… ${blocking.length - 5} more (see full findings below)` : ''),
+                issues: blocking,
+                findings: [...blocking, ...advisory]
             };
         }
 
@@ -494,8 +512,9 @@ async function checkComponents() {
                 suggestion: advisory
                     .slice(0, 3)
                     .map(describeIssue)
-                    .join('\n') + (advisory.length > 3 ? `\n… ${advisory.length - 3} more` : ''),
-                issues: advisory
+                    .join('\n') + (advisory.length > 3 ? `\n… ${advisory.length - 3} more (see full findings below)` : ''),
+                issues: advisory,
+                findings: advisory
             };
         }
 
@@ -520,7 +539,16 @@ async function checkServerEntry() {
 
     return {
         message: `api/index.js does not parse: ${serverErrors[0].message.split('\n')[0]}`,
-        suggestion: 'Fix the syntax error: the deploy fails on the same file.'
+        suggestion: 'Fix the syntax error: the deploy fails on the same file.',
+        findings: serverErrors.map((issue) => ({
+            severity: 'error',
+            code: issue.code || 'server.syntax-error',
+            file: issue.file || 'api/index.js',
+            line: issue.line ?? null,
+            component: 'api/index.js',
+            message: issue.message,
+            fix: issue.fix || 'Fix the syntax error in api/index.js.'
+        }))
     };
 }
 
@@ -640,10 +668,20 @@ async function checkDocumentation() {
         if (issues.length === 0) {
             return { pass: true, message: 'AGENTS guides, inventories and event docs are current' };
         }
+        const previewFiles = issues.slice(0, 6).join(', ') + (issues.length > 6 ? `, +${issues.length - 6} more` : '');
         return {
             warn: true,
             message: `${issues.length} documentation item(s): ${issues[0]}`,
-            suggestion: 'Run `slice docs generate`'
+            suggestion: 'Run `slice docs generate`',
+            findings: [{
+                severity: 'warning',
+                code: 'docs.drift',
+                file: 'AGENTS.md',
+                line: null,
+                component: 'Documentation',
+                message: `${issues.length} generated doc file(s) out of date (${previewFiles}).`,
+                fix: 'Run "slice docs generate" to regenerate AGENTS.md inventories, generated types, and event docs.'
+            }]
         };
     } catch (error) {
         return { warn: true, message: `Could not check documentation: ${error.message}`, suggestion: 'Run `slice docs generate`' };
@@ -666,10 +704,38 @@ export {
     checkExternalDependencies
 };
 
-export default async function runDiagnostics() {
-    Print.newLine();
-    Print.title('Slice.js diagnostics');
-    Print.newLine();
+function collectDoctorFindings(results) {
+    const blocking = [];
+    const advisory = [];
+
+    for (const r of results) {
+        if (r.pass) continue;
+        if (Array.isArray(r.findings) && r.findings.length > 0) {
+            for (const f of r.findings) {
+                if (f.severity === 'error') blocking.push(f);
+                else advisory.push(f);
+            }
+            continue;
+        }
+        const severity = r.warn ? 'warning' : 'error';
+        const fallback = {
+            severity,
+            code: `doctor.${r.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+            file: null,
+            line: null,
+            component: r.name,
+            message: r.message,
+            fix: r.suggestion || null
+        };
+        if (severity === 'error') blocking.push(fallback);
+        else advisory.push(fallback);
+    }
+
+    return { blocking, advisory };
+}
+
+export default async function runDiagnostics(options = {}) {
+    const asJson = Boolean(options?.json);
 
     const checks = [
         { name: 'Node.js Version', fn: checkNodeVersion },
@@ -692,6 +758,40 @@ export default async function runDiagnostics() {
         const result = await check.fn();
         results.push({ ...result, name: check.name });
     }
+
+    const issues = results.filter(r => !r.pass && !r.warn).length;
+    const warnings = results.filter(r => r.warn).length;
+    const passed = results.filter(r => r.pass).length;
+    const { blocking, advisory } = collectDoctorFindings(results);
+    const nextSteps = buildAgenticNextSteps({ blocking, advisory, command: 'slice doctor' });
+
+    if (asJson) {
+        const payload = {
+            ok: issues === 0,
+            summary: {
+                passed,
+                warnings,
+                failures: issues,
+                blockingFindings: blocking.length,
+                advisoryFindings: advisory.length
+            },
+            checks: results.map((r) => ({
+                name: r.name,
+                status: r.pass ? 'pass' : r.warn ? 'warn' : 'fail',
+                message: r.message,
+                suggestion: r.suggestion || null
+            })),
+            findings: [...blocking, ...advisory],
+            nextSteps
+        };
+        console.log(JSON.stringify(payload, null, 2));
+        if (issues > 0) process.exitCode = 1;
+        return payload;
+    }
+
+    Print.newLine();
+    Print.title('Slice.js diagnostics');
+    Print.newLine();
 
     // Crear tabla de resultados
     const table = new Table({
@@ -723,11 +823,6 @@ export default async function runDiagnostics() {
 
     console.log(table.toString());
 
-    // Resumen
-    const issues = results.filter(r => !r.pass && !r.warn).length;
-    const warnings = results.filter(r => r.warn).length;
-    const passed = results.filter(r => r.pass).length;
-
     Print.newLine();
     Print.separator();
 
@@ -746,19 +841,45 @@ export default async function runDiagnostics() {
     } else {
         console.log(chalk.bold('Summary'));
         console.log(chalk.green(`  Passed: ${passed}`));
-        if (warnings > 0) console.log(chalk.yellow(`  Warnings: ${warnings}`));
-        if (issues > 0) console.log(chalk.red(`  Failures: ${issues}`));
+        if (warnings > 0) console.log(chalk.yellow(`  Warnings: ${warnings} (${advisory.length} finding(s))`));
+        if (issues > 0) console.log(chalk.red(`  Failures: ${issues} (${blocking.length} blocking finding(s))`));
+
+        Print.newLine();
+        console.log(chalk.bold('Actionable findings'));
+
+        if (blocking.length > 0) {
+            Print.newLine();
+            console.log(chalk.red.bold(`Errors (blocking — ${blocking.length})`));
+            for (const finding of blocking) {
+                console.log(formatAgenticIssue(finding));
+            }
+        }
+
+        if (advisory.length > 0) {
+            Print.newLine();
+            console.log(chalk.yellow.bold(`Warnings (advisory — ${advisory.length})`));
+            for (const finding of advisory) {
+                console.log(formatAgenticIssue(finding));
+            }
+        }
+
+        if (nextSteps.length > 0) {
+            Print.newLine();
+            console.log(chalk.cyan.bold('How to proceed'));
+            nextSteps.forEach((step, idx) => Print.step(idx + 1, step));
+        }
 
         Print.newLine();
 
         if (issues > 0) {
-            Print.warning('Fix the issues above: they block "slice build" and would ship a broken project');
+            Print.warning('Fix the blocking findings above: they block "slice build" and would ship a broken project');
             // A diagnostic command that always exits 0 cannot gate a pipeline.
             process.exitCode = 1;
         } else {
-            Print.info('Warnings are non-critical but should be addressed');
+            Print.info('No blocking errors — warnings above are advisory and recommended to resolve');
         }
     }
 
     Print.separator();
+    return { ok: issues === 0, blocking, advisory, nextSteps };
 }

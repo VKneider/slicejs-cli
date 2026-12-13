@@ -5,7 +5,7 @@ import traverse from '@babel/traverse';
 
 import Print from '../Print.js';
 import { componentTagFromSource, findUnscopedSelectors } from '../utils/cssScope.js';
-import { auditComponentLifecycle } from '../utils/componentAudit.js';
+import { auditComponentDetails } from '../utils/componentAudit.js';
 import { getConfigPath, getComponentsJsPath, joinRoot } from '../utils/PathHelper.js';
 import {
   describeSyntaxError,
@@ -995,6 +995,8 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
   const sourceErrors = [];
   // Reported but not blocking — see findUnknownComponentBuilds below.
   const sourceWarnings = [];
+  // Per-component AST audit metadata used by ProjectValidation for cross-file checks (e.g. routes missing update()).
+  const componentAudits = new Map();
   let checkedCount = 0;
 
   const registryPath = getComponentsJsPath(import.meta.url, projectRoot);
@@ -1002,7 +1004,7 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
   try {
     registryContent = await fs.readFile(registryPath, 'utf8');
   } catch {
-    return { errors, warnings, sourceErrors, sourceWarnings, checkedCount, registeredCount: 0 }; // no registry → nothing to validate
+    return { errors, warnings, sourceErrors, sourceWarnings, checkedCount, registeredCount: 0, componentAudits }; // no registry → nothing to validate
   }
 
   const registryMap = parseComponentsRegistry(registryContent, registryPath);
@@ -1041,11 +1043,17 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
     if (!(await fs.pathExists(dir))) {
       missingCategories.set(category, dir);
       sourceErrors.push({
+        code: 'component.missing-category-dir',
         component: `paths.components.${category}`,
-        message: `${path.relative(projectRoot, dir)} does not exist. ${registeredByCategory.get(category)} component(s) are registered under "${category}" and cannot resolve until it is created.`
+        file: 'src/sliceConfig.json',
+        line: null,
+        message: `${path.relative(projectRoot, dir)} does not exist. ${registeredByCategory.get(category)} component(s) are registered under "${category}" and cannot resolve until it is created.`,
+        fix: `Create directory "${toPosixRelative(projectRoot, dir)}" or update paths.components.${category} in src/sliceConfig.json.`
       });
     }
   }
+
+  const REGISTRY_CATEGORIES = new Set(['Visual', 'Service']);
 
   for (const [componentName, category] of Object.entries(registryMap)) {
     const categoryPathValue = categoryPath(category);
@@ -1053,20 +1061,29 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
       // Registered under a category the config does not know: the path cannot be
       // built, so slice.build(name) can never resolve it.
       sourceErrors.push({
+        code: 'component.unknown-category',
         component: componentName,
-        message: `is registered under category "${category}", which has no path in sliceConfig.paths.components. slice.build("${componentName}") cannot resolve it.`
+        file: 'src/Components/components.js',
+        line: null,
+        message: `is registered under category "${category}", which has no path in sliceConfig.paths.components. slice.build("${componentName}") cannot resolve it.`,
+        fix: `Add "${category}" under paths.components in src/sliceConfig.json or move "${componentName}" to a configured category and run "slice component list".`
       });
       continue;
     }
     if (missingCategories.has(category)) continue; // one warning for the whole folder
 
     const componentFile = joinRoot(projectRoot, 'src', categoryPathValue, componentName, `${componentName}.js`);
+    const relComponentFile = toPosixRelative(projectRoot, componentFile);
     if (!(await fs.pathExists(componentFile))) {
       // Registered but not on disk: the router and slice.build() resolve the
       // same path, so the name can never load. It used to be skipped silently.
       sourceErrors.push({
+        code: 'component.missing-file',
         component: componentName,
-        message: `registered in components.js but ${path.relative(projectRoot, componentFile)} does not exist. slice.build("${componentName}") cannot load it.`
+        file: 'src/Components/components.js',
+        line: null,
+        message: `registered in components.js but ${path.relative(projectRoot, componentFile)} does not exist. slice.build("${componentName}") cannot load it.`,
+        fix: `Create "${relComponentFile}" or regenerate src/Components/components.js by running "slice component list".`
       });
       continue;
     }
@@ -1076,140 +1093,226 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
 
     const syntax = describeSyntaxError(source, componentFile);
     if (!syntax.ok) {
-      sourceErrors.push({ component: componentName, message: `Syntax error at ${syntax.message}` });
+      sourceErrors.push({
+        code: 'component.syntax-error',
+        component: componentName,
+        file: relComponentFile,
+        line: syntax.line ?? null,
+        message: `Syntax error at ${syntax.message}`,
+        fix: `Fix the JavaScript syntax error in ${relComponentFile}${syntax.line ? `:${syntax.line}` : ''}.`
+      });
       continue; // nothing further can be said about a file that does not parse
     }
 
-    // Being in components.js means "this is a component", and the runtime loads
-    // one with `const { default: myClass } = await import(...)` (Slice.getClass).
-    // Without a default export that entry can never resolve, so it is a broken
-    // registration, not a style issue.
-    //
-    // components.js is auto-generated by scanning directories, so a plain module
-    // parked at <Category>/<Name>/<Name>.js gets registered by accident. The fix
-    // is to move it out of the components tree — it is a module, not a component.
     if (hasDefaultExport(source) === false) {
       sourceErrors.push({
+        code: 'component.missing-default-export',
         component: componentName,
+        file: relComponentFile,
+        line: 1,
         message: `${componentFile}: no default export, but it is registered as a component. `
           + `Slice loads components with \`const { default: myClass } = await import(...)\`, so `
           + `slice.build('${componentName}') can never resolve. Add a default export, or — if this `
           + 'is a plain module of constants/helpers — move it out of the components tree so it '
-          + 'stops being auto-registered.'
+          + 'stops being auto-registered.',
+        fix: `Add \`export default class ${componentName} ...\` in ${relComponentFile}, or move non-component modules to src/lib/.`
       });
     }
 
     const unresolved = findUnresolvedRelativeImports(source, path.dirname(componentFile));
     if (unresolved.length > 0) {
       sourceErrors.push({
+        code: 'component.unresolved-import',
         component: componentName,
+        file: relComponentFile,
+        line: 1,
         message: `${componentFile}: cannot resolve ${unresolved.map((s2) => `"${s2}"`).join(', ')}. `
-          + 'An unresolved relative import silently becomes `undefined` at runtime.'
+          + 'An unresolved relative import silently becomes `undefined` at runtime.',
+        fix: `Fix or create the missing relative import(s) (${unresolved.join(', ')}) referenced from ${relComponentFile}.`
       });
     }
 
-    // A warning, not an error: components legitimately build OPTIONAL ones. The
-    // framework's own Button does `if (this.icon) slice.build('Icon', ...)`, and
-    // a project that never passes an icon has no reason to install Icon. So an
-    // unregistered name is a likely typo, not a certain one.
     const unknownBuilds = findUnknownComponentBuilds(source, registeredNames);
     if (unknownBuilds.length > 0) {
       sourceWarnings.push({
+        code: 'component.unregistered-build',
         component: componentName,
+        file: relComponentFile,
+        line: null,
         message: `builds ${unknownBuilds.map((n) => `"${n}"`).join(', ')}, not registered in `
           + 'components.js. If that is a typo it will silently render nothing; if the component '
-          + 'is optional, ignore this.'
+          + 'is optional, ignore this.',
+        fix: `Install missing registry component(s) via "slice get ${unknownBuilds[0]}", create them with "slice component create", or run "slice component list".`
       });
     }
 
-        // Lifecycle conventions that are statically visible. Advisories: the app runs,
-    // but the cleanup is not what the author thinks it is.
-    const lifecycle = auditComponentLifecycle(source);
+    // Lifecycle & DOM-clear safety conventions statically visible via AST.
+    const lifecycle = auditComponentDetails(source);
+    componentAudits.set(componentName, {
+      category,
+      file: relComponentFile,
+      line: lifecycle.classLine,
+      extendsHTMLElement: lifecycle.extendsHTMLElement,
+      hasUpdate: lifecycle.hasUpdate,
+      isShell: lifecycle.isShell,
+      hasDynamicWork: lifecycle.hasDynamicWork
+    });
+
     if (lifecycle.asyncBeforeDestroy) {
       warnings.push({
+        code: 'component.async-before-destroy',
         component: componentName,
-        message: 'beforeDestroy is async: the framework does not await it, so the cleanup runs after the component is removed. Keep it synchronous, or fire-and-forget the promise.'
+        file: relComponentFile,
+        line: lifecycle.asyncBeforeDestroyLine,
+        message: 'beforeDestroy is async: the framework does not await it, so the cleanup runs after the component is removed. Keep it synchronous, or fire-and-forget the promise.',
+        fix: `Remove \`async\` from \`beforeDestroy()\` in ${relComponentFile}${lifecycle.asyncBeforeDestroyLine ? `:${lifecycle.asyncBeforeDestroyLine}` : ''} and keep cleanup synchronous.`
       });
     }
     if (lifecycle.deadTeardown) {
       warnings.push({
+        code: 'component.dead-teardown',
         component: componentName,
-        message: `${lifecycle.deadTeardown}() is never called: the framework only invokes beforeDestroy(). Move the cleanup there.`
+        file: relComponentFile,
+        line: lifecycle.deadTeardownLine,
+        message: `${lifecycle.deadTeardown}() is never called: the framework only invokes beforeDestroy(). Move the cleanup there.`,
+        fix: `Rename \`${lifecycle.deadTeardown}()\` to \`beforeDestroy()\` in ${relComponentFile}${lifecycle.deadTeardownLine ? `:${lifecycle.deadTeardownLine}` : ''}.`
       });
     }
     if (lifecycle.globalListener) {
+      const firstLine = lifecycle.globalListenerLines[0] ?? null;
       warnings.push({
+        code: 'component.global-listener-leak',
         component: componentName,
-        message: `${lifecycle.globalListener} global listener(s) added on window/document with no removeEventListener in this file: they outlive the component. Remove them in beforeDestroy() (or pass { once: true } / { signal }).`
+        file: relComponentFile,
+        line: firstLine,
+        message: `${lifecycle.globalListener} global listener(s) added on window/document with no removeEventListener in this file: they outlive the component. Remove them in beforeDestroy() (or pass { once: true } / { signal }).`,
+        fix: `Store the handler reference and call \`removeEventListener\` in \`beforeDestroy()\` (or pass an \`AbortController\` \`{ signal }\`) in ${relComponentFile}${firstLine ? `:${firstLine}` : ''}.`
       });
     }
+    if (!REGISTRY_CATEGORIES.has(category) && lifecycle.unsafeInnerHtmlClears.length > 0) {
+      for (const clear of lifecycle.unsafeInnerHtmlClears) {
+        warnings.push({
+          code: 'component.unsafe-innerhtml-clear',
+          component: componentName,
+          file: relComponentFile,
+          line: clear.line,
+          message: `clears \`${clear.target}.innerHTML = ""\` in a component that builds Slice children without calling destroyByContainer(${clear.target}) first: child components leak in activeComponents.`,
+          fix: `Call \`slice.controller.destroyByContainer(${clear.target})\` before clearing \`${clear.target}\` (or use atomic build-then-swap with \`replaceChildren()\`) at ${relComponentFile}:${clear.line}.`
+        });
+      }
+    }
+
     // Component CSS is loaded globally: a selector that does not start with the
     // component's tag leaks into every page. Advisory - most are harmless class
     // names, and portaled widgets opt out with the slice:unscoped marker.
     const componentTag = componentTagFromSource(source);
     const cssFile = path.join(path.dirname(componentFile), `${componentName}.css`);
+    const relCssFile = toPosixRelative(projectRoot, cssFile);
     if (includeCss && componentTag && await fs.pathExists(cssFile)) {
       const unscoped = findUnscopedSelectors(await fs.readFile(cssFile, 'utf8'), componentTag);
       if (unscoped.length > 0) {
         warnings.push({
+          code: 'component.css-unscoped',
           component: componentName,
-          message: `${unscoped.length} CSS selector(s) are not scoped under <${componentTag}>: ${unscoped.slice(0, 2).join(', ')}${unscoped.length > 2 ? ', ...' : ''}. Component CSS is global: prefix them with the tag or :host.`
+          file: relCssFile,
+          line: 1,
+          message: `${unscoped.length} CSS selector(s) are not scoped under <${componentTag}>: ${unscoped.slice(0, 2).join(', ')}${unscoped.length > 2 ? ', ...' : ''}. Component CSS is global: prefix them with the tag or :host.`,
+          fix: `Prefix selectors in ${relCssFile} with \`${componentTag}\` (or add \`/* slice:unscoped */\` if global styling is intentional).`
         });
       }
     }
-const props = extractStaticPropsFromSource(source, componentFile);
+    const props = extractStaticPropsFromSource(source, componentFile);
     if (!props) continue;
     checkedCount++;
 
-    // A computed value (`type: TYPE`, `allowedValues: SIZES`) is invisible to the
-    // extractor: the prop silently becomes `any`. Say why, instead of the
-    // generic "uses type any".
     const computedFields = findComputedPropFields(source);
     for (const issue of computedFields) {
       const field = issue.field === 'metadata' ? 'definition' : issue.field;
       warnings.push({
+        code: 'prop.computed-metadata',
         component: componentName,
         prop: issue.prop,
-        message: `${field} is computed, not a literal. slice types generate reads the AST and cannot resolve it, so the prop degrades to any. Inline the value.`
+        file: relComponentFile,
+        line: null,
+        message: `${field} is computed, not a literal. slice types generate reads the AST and cannot resolve it, so the prop degrades to any. Inline the value.`,
+        fix: `Inline literal values for \`static props.${issue.prop}\` in ${relComponentFile} so \`slice types generate\` emits concrete types.`
       });
     }
 
     for (const [prop, meta] of Object.entries(props)) {
-      const err = (message) => errors.push({ component: componentName, prop, message });
-      const warn = (message) => warnings.push({ component: componentName, prop, message });
+      const err = (code, message, fix) => errors.push({ code, component: componentName, prop, file: relComponentFile, line: null, message, fix });
+      const warn = (code, message, fix) => warnings.push({ code, component: componentName, prop, file: relComponentFile, line: null, message, fix });
 
       if (RESERVED_PROP_NAMES.has(prop)) {
-        err(`is a reserved build directive and is stripped before setters run. Pass it to slice.build("${componentName}", { ${prop}: ... }) instead of declaring it as a prop.`);
+        err(
+          'prop.reserved-directive',
+          `is a reserved build directive and is stripped before setters run. Pass it to slice.build("${componentName}", { ${prop}: ... }) instead of declaring it as a prop.`,
+          `Remove "${prop}" from \`static props\` in ${relComponentFile}; pass it directly to \`slice.build("${componentName}", { ${prop}: ... })\`.`
+        );
       }
-      if (!PROP_VALID_TYPES.has(meta.type)) err(`unknown type "${meta.type}"`);
-      if (meta.schema && meta.type !== 'object') err(`has "schema" but type is "${meta.type}" (should be "object")`);
-      if (meta.items && meta.type !== 'array') err(`has "items" but type is "${meta.type}" (should be "array")`);
+      if (!PROP_VALID_TYPES.has(meta.type)) {
+        err(
+          'prop.invalid-type',
+          `unknown type "${meta.type}"`,
+          `Change \`static props.${prop}.type\` in ${relComponentFile} to one of: ${Array.from(PROP_VALID_TYPES).join(', ')}.`
+        );
+      }
+      if (meta.schema && meta.type !== 'object') {
+        err(
+          'prop.schema-type-mismatch',
+          `has "schema" but type is "${meta.type}" (should be "object")`,
+          `Set \`static props.${prop}.type = 'object'\` (or remove \`schema\`) in ${relComponentFile}.`
+        );
+      }
+      if (meta.items && meta.type !== 'array') {
+        err(
+          'prop.items-type-mismatch',
+          `has "items" but type is "${meta.type}" (should be "array")`,
+          `Set \`static props.${prop}.type = 'array'\` (or remove \`items\`) in ${relComponentFile}.`
+        );
+      }
       if (Array.isArray(meta.allowedValues) && meta.allowedValues.length > 0 && meta.type !== 'any') {
         if (meta.allowedValues.some((v) => typeof v !== meta.type)) {
-          err(`allowedValues type mismatch (expected all ${meta.type})`);
+          err(
+            'prop.allowed-values-mismatch',
+            `allowedValues type mismatch (expected all ${meta.type})`,
+            `Ensure every item in \`static props.${prop}.allowedValues\` is a ${meta.type} in ${relComponentFile}.`
+          );
         }
       }
 
       const typeIsComputed = computedFields.some((issue) => issue.prop === prop && issue.field === 'type');
-      if (meta.type === 'any' && !typeIsComputed) warn('uses type "any" — specify a concrete type');
-      if (meta.required && meta.type !== 'boolean') warn('is required but has no default value');
+      if (meta.type === 'any' && !typeIsComputed) {
+        warn(
+          'prop.type-any',
+          'uses type "any" — specify a concrete type',
+          `Replace \`type: 'any'\` on \`static props.${prop}\` in ${relComponentFile} with a concrete type.`
+        );
+      }
+      if (meta.required && meta.type !== 'boolean') {
+        warn(
+          'prop.required-no-default',
+          'is required but has no default value',
+          `Add a safe \`default\` value (or remove \`required: true\`) on \`static props.${prop}\` in ${relComponentFile}.`
+        );
+      }
     }
   }
 
-  // components.js is generated by scanning folders, so a folder without
-  // <Name>/<Name>.js registers a component that can never resolve. Advisory on
-  // purpose: the bundler only trips over it when something reaches the name, and
-  // helper folders are common. The doctor reports the same finding because it now
-  // comes from this pass instead of its own scan.
   for (const finding of await findComponentFoldersWithoutFile({ projectRoot, componentPaths })) {
+    const relMissing = toPosixRelative(projectRoot, finding.file);
     sourceWarnings.push({
+      code: 'component.folder-missing-js',
       component: finding.component,
       kind: 'missing-file',
-      message: `${path.relative(projectRoot, finding.file)}: folder has no ${finding.component}.js. components.js is generated by scanning folders, so this registers a component that cannot resolve. Add the file or remove the folder.`
+      file: relMissing,
+      line: null,
+      message: `${path.relative(projectRoot, finding.file)}: folder has no ${finding.component}.js. components.js is generated by scanning folders, so this registers a component that cannot resolve. Add the file or remove the folder.`,
+      fix: `Add "${relMissing}" or remove/move the empty folder out of src/Components/.`
     });
   }
 
-  return { errors, warnings, sourceErrors, sourceWarnings, checkedCount, registeredCount };
+  return { errors, warnings, sourceErrors, sourceWarnings, checkedCount, registeredCount, componentAudits };
 };
 
 const RUNTIME_MODULE_SHIM = `/* Auto-generated by slice types generate. Do not edit manually. */

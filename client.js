@@ -809,9 +809,10 @@ sliceClient
   .command("doctor")
   .alias("diagnose")
   .description("Check project health")
-  .action(async () => {
+  .option("--json", "Print machine-readable JSON findings and next steps")
+  .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await runDiagnostics();
+      await runDiagnostics({ json: options.json });
     });
   });
 

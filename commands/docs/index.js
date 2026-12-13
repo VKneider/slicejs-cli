@@ -112,9 +112,11 @@ export async function checkDocs({ projectRoot, target = 'all' }) {
    }
 
    if (issues.length) {
-      Print.warning(`Documentation drift detected (${only}).`);
-      for (const issue of issues) Print.info(issue);
-      Print.info('Run "slice docs generate" to update the generated files.');
+      Print.warning(`Documentation drift detected (${only}): ${issues.length} stale or missing file(s).`);
+      for (const issue of issues) {
+         console.log(`! [docs.drift] ${issue}`);
+      }
+      Print.info(`→ Fix: Run "slice docs generate${only === 'all' ? '' : ` ${only}`}" to regenerate the files above, then re-run "slice docs check".`);
       return { ok: false, issues };
    }
 
