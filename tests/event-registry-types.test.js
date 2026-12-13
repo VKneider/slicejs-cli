@@ -123,6 +123,42 @@ test('collectEventGraph documents emit/subscribe call sites (static)', async () 
   }
 });
 
+test('collectEventGraph tracks slice.events.bind(this) via local vars, custom fields, and chaining', async () => {
+  const dir = await createTestProject();
+  try {
+    await fs.ensureDir(path.join(dir, 'src', 'Components', 'AppComponents', 'Panel'));
+    await fs.writeFile(
+      path.join(dir, 'src', 'Components', 'AppComponents', 'Panel', 'Panel.js'),
+      `export default class Panel {
+         notify() {
+           this._ev.emit('panel:opened');
+         }
+         init() {
+           const ev = slice.events.bind(this);
+           ev.subscribe('panel:refresh', () => {});
+           ev.subscribeOnce('panel:boot', () => {});
+           this._ev = slice.events.bind(this);
+           this._ev.subscribe('panel:close', () => {});
+           slice.events.bind(this).subscribe('panel:direct', () => {});
+           // Unrelated emitter must NOT be picked up
+           const other = { emit() {} };
+           other.emit('noise:ignored');
+         }
+       }\n`
+    );
+
+    const graph = await collectEventGraph({ projectRoot: dir });
+    assert.equal(graph.events['panel:opened']?.emitters?.[0]?.component, 'Panel');
+    assert.equal(graph.events['panel:refresh']?.listeners?.[0]?.component, 'Panel');
+    assert.equal(graph.events['panel:boot']?.listeners?.[0]?.component, 'Panel');
+    assert.equal(graph.events['panel:close']?.listeners?.[0]?.component, 'Panel');
+    assert.equal(graph.events['panel:direct']?.listeners?.[0]?.component, 'Panel');
+    assert.equal(graph.events['noise:ignored'], undefined, 'unrelated object emit() must be ignored');
+  } finally {
+    await cleanupTestProject(dir);
+  }
+});
+
 test('no register() calls => no event types emitted (loose mode)', async () => {
   const dir = await createTestProject();
   try {

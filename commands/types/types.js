@@ -349,6 +349,15 @@ const isEventsMethodCallee = (callee, methods) => {
   );
 };
 
+// Matches `<x>.events.bind(...)` (e.g. `slice.events.bind(this)`).
+const isEventsBindCall = (node) => {
+  return Boolean(
+    node &&
+    node.type === 'CallExpression' &&
+    isEventsMethodCallee(node.callee, ['bind'])
+  );
+};
+
 // Nearest enclosing class name for a call site (the component/service that emits/listens).
 const enclosingClassName = (pathRef) => {
   const classPath = pathRef.findParent((p) => p.isClassDeclaration() || p.isClassExpression());
@@ -357,6 +366,8 @@ const enclosingClassName = (pathRef) => {
 
 // Static pub/sub graph: scan emit()/subscribe() call sites so emitters/listeners are
 // documented WITHOUT executing the code (complements the observational runtime tracing).
+// Covers direct `slice.events.*`, chained `slice.events.bind(this).*`, local variables
+// (`const ev = slice.events.bind(this)`), and class fields (`this._ev = slice.events.bind(this)`).
 // Returns { events: { name: { emitters:[], listeners:[] } }, dynamic: { emitters:[], listeners:[] } }.
 const collectEventGraph = async ({ projectRoot }) => {
   const srcDir = joinRoot(projectRoot, 'src');
@@ -376,7 +387,12 @@ const collectEventGraph = async ({ projectRoot }) => {
     } catch {
       continue;
     }
-    if (!source.includes('.events.emit(') && !source.includes('.events.subscribe(') && !source.includes('.events.subscribeOnce(')) {
+    if (
+      !source.includes('.events.emit(') &&
+      !source.includes('.events.subscribe(') &&
+      !source.includes('.events.subscribeOnce(') &&
+      !source.includes('.events.bind(')
+    ) {
       continue; // cheap prefilter
     }
 
@@ -385,12 +401,75 @@ const collectEventGraph = async ({ projectRoot }) => {
 
     const relFile = path.relative(projectRoot, file).replace(/\\/g, '/');
 
+    // Pass 1: collect bindings initialized from `slice.events.bind(...)`.
+    const boundVarBindings = new Set();
+    const boundThisProps = new Set();
+    traverse.default(ast, {
+      VariableDeclarator(pathRef) {
+        const { id, init } = pathRef.node;
+        if (!isEventsBindCall(init) || id?.type !== 'Identifier') return;
+        const binding = pathRef.scope.getBinding(id.name);
+        if (binding) boundVarBindings.add(binding);
+      },
+      AssignmentExpression(pathRef) {
+        const { left, right } = pathRef.node;
+        if (!isEventsBindCall(right)) return;
+        if (left?.type === 'Identifier') {
+          const binding = pathRef.scope.getBinding(left.name);
+          if (binding) boundVarBindings.add(binding);
+        } else if (left?.type === 'MemberExpression' && left.object?.type === 'ThisExpression') {
+          const propName = keyNameFromAst(left.property);
+          if (propName) boundThisProps.add(`${enclosingClassName(pathRef) || ''}::${propName}`);
+        }
+      },
+      ClassProperty(pathRef) {
+        const { key, value } = pathRef.node;
+        if (!isEventsBindCall(value)) return;
+        const propName = keyNameFromAst(key);
+        if (propName) boundThisProps.add(`${enclosingClassName(pathRef) || ''}::${propName}`);
+      }
+    });
+
+    const resolveEventCallKind = (pathRef) => {
+      const callee = pathRef.node.callee;
+      if (!callee || callee.type !== 'MemberExpression') return null;
+      const method = keyNameFromAst(callee.property);
+      const kind =
+        method === 'emit'
+          ? 'emitters'
+          : method === 'subscribe' || method === 'subscribeOnce'
+            ? 'listeners'
+            : null;
+      if (!kind) return null;
+
+      const obj = callee.object;
+      // 1. Direct `<x>.events.<method>(...)`
+      if (obj?.type === 'MemberExpression' && keyNameFromAst(obj.property) === 'events') {
+        return kind;
+      }
+      // 2. Chained `slice.events.bind(this).<method>(...)`
+      if (isEventsBindCall(obj)) {
+        return kind;
+      }
+      // 3. Tracked local variable `ev.<method>(...)`
+      if (obj?.type === 'Identifier') {
+        const binding = pathRef.scope.getBinding(obj.name);
+        if (binding && boundVarBindings.has(binding)) return kind;
+      }
+      // 4. Tracked instance property `this._ev.<method>(...)`
+      if (obj?.type === 'MemberExpression' && obj.object?.type === 'ThisExpression') {
+        const propName = keyNameFromAst(obj.property);
+        if (propName && boundThisProps.has(`${enclosingClassName(pathRef) || ''}::${propName}`)) {
+          return kind;
+        }
+      }
+      return null;
+    };
+
+    // Pass 2: collect emit / subscribe / subscribeOnce call sites.
     traverse.default(ast, {
       CallExpression(pathRef) {
-        const callee = pathRef.node.callee;
-        let kind = null;
-        if (isEventsMethodCallee(callee, ['emit'])) kind = 'emitters';
-        else if (isEventsMethodCallee(callee, ['subscribe', 'subscribeOnce'])) kind = 'listeners';
+        const kind = resolveEventCallKind(pathRef);
         if (!kind) return;
 
         const site = {
