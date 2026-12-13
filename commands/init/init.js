@@ -175,7 +175,7 @@ const STARTER_VISUAL_COMPONENTS = [
 const STARTER_SERVICE_COMPONENTS = [
    'FetchManager',
    'IndexedDbManager',
-   'LocalStorageManager'
+   'StorageService'
 ];
 
 export default async function initializeProject(options = {}) {

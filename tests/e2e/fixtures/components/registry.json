@@ -8,5 +8,5 @@
   "Route": "Visual",
   "FetchManager": "Service",
   "IndexedDbManager": "Service",
-  "LocalStorageManager": "Service"
+  "StorageService": "Service"
 }

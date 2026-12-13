@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `slice init` starter service set now installs `StorageService` instead of the removed `LocalStorageManager`.
 - **Agentic diagnostics by default** across `slice doctor`, `slice build`, and `slice docs check`:
   blocking errors and advisory warnings now print exact `file:line` locations, stable rule codes
   (`[code]`), concrete `→ Fix:` remediation hints, and a prioritized numbered `How to proceed` section

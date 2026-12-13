@@ -13,7 +13,7 @@ const BASE = 'https://raw.githubusercontent.com/VKneider/slicejs-components/mast
 
 // Mirrors the starter set installed by `slice init`.
 const VISUAL = ['Button', 'Link', 'Loading', 'MultiRoute', 'Navbar', 'NotFound', 'Route'];
-const SERVICE = ['FetchManager', 'IndexedDbManager', 'LocalStorageManager'];
+const SERVICE = ['FetchManager', 'IndexedDbManager', 'StorageService'];
 // Logical routing components ship JS-only (mirrors getAvailableComponents()).
 const JS_ONLY = new Set(['Route', 'MultiRoute', 'Link']);
 
