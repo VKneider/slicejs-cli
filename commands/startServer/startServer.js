@@ -184,16 +184,32 @@ function startNodeServer(port, mode) {
 
 let currentServerProcess = null;
 let currentWatcher = null;
+let shuttingDown = false;
 
 process.on('SIGINT', () => shutdown());
 process.on('SIGTERM', () => shutdown());
+if (process.platform === 'win32') {
+  process.on('SIGBREAK', () => shutdown());
+}
+process.on('exit', () => {
+  if (currentServerProcess && currentServerProcess.exitCode === null && !currentServerProcess.killed) {
+    try { currentServerProcess.kill(); } catch { /* ignore */ }
+  }
+});
 
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   Print.newLine();
   Print.info('Shutting down server...');
   if (currentWatcher) stopWatcher(currentWatcher);
-  if (currentServerProcess) currentServerProcess.kill('SIGINT');
-  setTimeout(() => process.exit(0), 100);
+  if (currentServerProcess && currentServerProcess.exitCode === null) {
+    try {
+      currentServerProcess.kill(process.platform === 'win32' ? 'SIGTERM' : 'SIGINT');
+    } catch { /* ignore */ }
+  }
+  const timer = setTimeout(() => process.exit(0), 100);
+  timer.unref?.();
 }
 
 /**
