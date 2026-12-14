@@ -10,7 +10,14 @@ import { loadConfig as sharedLoadConfig } from "../utils/loadConfig.js";
 import { analyzeSource } from "../utils/analyzeSource.js";
 import { resolvePackageManager, installCommand } from "../utils/PackageManager.js";
 import { isInteractive } from "../utils/tty.js";
-import { emitJsonResult, failNonInteractive, reportAgenticError, reportCommandGate } from "../utils/DiagnosticReporter.js";
+import { emitJsonResult, failNonInteractive, formatAgenticIssue, reportAgenticError, reportCommandGate } from "../utils/DiagnosticReporter.js";
+import {
+  buildCompactDiffPreview,
+  classifyComponentSyncState,
+  hashLocalComponent,
+  readLockfile,
+  recordInstalledComponent
+} from "../utils/componentLockfile.js";
 import ora from "ora";
 
 function createSpinner(text, quiet = false) {
@@ -20,9 +27,21 @@ function createSpinner(text, quiet = false) {
   return ora(text).start();
 }
 
-// Base URL of the Slice.js documentation repository
-const DOCS_REPO_BASE_URL = 'https://raw.githubusercontent.com/VKneider/slicejs-components/master/src/Components';
-const COMPONENTS_REGISTRY_URL = 'https://raw.githubusercontent.com/VKneider/slicejs-components/master/src/Components/components.js';
+// Base URLs of the official Slice.js Components repository (overridable via env for testing/local dev)
+const DEFAULT_DOCS_REPO_BASE_URL = 'https://raw.githubusercontent.com/VKneider/slicejs-components/master/src/Components';
+const DEFAULT_REGISTRY_MANIFEST_URL = 'https://raw.githubusercontent.com/VKneider/slicejs-components/master/agent/registry-manifest.json';
+
+function getRepoBaseUrl() {
+  return (process.env.SLICE_COMPONENTS_REPO_BASE_URL || DEFAULT_DOCS_REPO_BASE_URL).replace(/\/+$/, '');
+}
+
+function getComponentsRegistryUrl() {
+  return process.env.SLICE_COMPONENTS_REGISTRY_URL || `${getRepoBaseUrl()}/components.js`;
+}
+
+function getRegistryManifestUrl() {
+  return process.env.SLICE_COMPONENTS_REGISTRY_MANIFEST_URL || DEFAULT_REGISTRY_MANIFEST_URL;
+}
 
 function wrapNames(names, indent = '  ') {
   const width = Math.max(40, (process.stdout.columns || 80) - indent.length);
@@ -74,14 +93,16 @@ const runConcurrent = async (items, worker, concurrency = 3) => {
 };
 
 class ComponentRegistry {
-  constructor() {
+  constructor(options = {}) {
     this.componentsRegistry = null;
+    this.registryManifest = null;
     this.config = null;
     this._configPromise = null;
-    // Serializes read-modify-write cycles on components.js: installs run
-    // concurrently (runConcurrent), and parallel writers corrupt the file
-    // (partial reads) or silently drop registrations (lost updates).
+    this._quiet = Boolean(options?.quiet);
+    this._findings = [];
+    // Serializes read-modify-write cycles on components.js and slice-components.lock.json.
     this._registryLock = Promise.resolve();
+    this._lockfileLock = Promise.resolve();
   }
 
   async _ensureConfig() {
@@ -99,7 +120,7 @@ class ComponentRegistry {
     if (!quiet) Print.info('Loading component registry from official repository...');
 
     try {
-      const response = await fetch(COMPONENTS_REGISTRY_URL);
+      const response = await fetch(getComponentsRegistryUrl());
 
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
@@ -122,6 +143,62 @@ class ComponentRegistry {
     } catch (error) {
       throw new Error(`Could not load the component registry: ${error.message}`, { cause: error });
     }
+  }
+
+  async loadRegistryManifest(options = {}) {
+    const quiet = Boolean(options?.quiet || this._quiet);
+    try {
+      const response = await fetch(getRegistryManifestUrl());
+      if (!response.ok) {
+        this.registryManifest = null;
+        return null;
+      }
+      const parsed = await response.json();
+      if (!parsed || typeof parsed !== 'object' || typeof parsed.components !== 'object') {
+        this.registryManifest = null;
+        return null;
+      }
+      this.registryManifest = parsed;
+      return parsed;
+    } catch (error) {
+      if (!quiet && process.env.SLICE_DEBUG === '1') {
+        Print.warning(`Could not load registry manifest: ${error.message}`);
+      }
+      this.registryManifest = null;
+      return null;
+    }
+  }
+
+  getManifestEntry(componentName, category) {
+    return this.registryManifest?.components?.[`${category}/${componentName}`] || null;
+  }
+
+  async recordComponentLockSafe(componentName, category) {
+    const run = this._lockfileLock.then(() => this._recordComponentLock(componentName, category));
+    this._lockfileLock = run.catch(() => {});
+    return run;
+  }
+
+  async _recordComponentLock(componentName, category) {
+    const projectRoot = getProjectRoot(import.meta.url);
+    const isProduction = this.config?.production?.enabled === true;
+    const folderSuffix = isProduction ? 'dist' : 'src';
+    const componentsRoot = getPath(import.meta.url, folderSuffix, 'Components');
+    const manifestEntry = this.getManifestEntry(componentName, category);
+    const localHash = await hashLocalComponent({
+      componentsRoot,
+      category,
+      name: componentName,
+      manifestEntry
+    });
+    return recordInstalledComponent(projectRoot, {
+      name: componentName,
+      category,
+      registryVersion: this.registryManifest?.version || null,
+      upstreamCommit: manifestEntry?.lastChanged?.commit || this.registryManifest?.commit || null,
+      contentHash: localHash.contentHash,
+      fileHashes: localHash.fileHashes
+    });
   }
 
 /**
@@ -211,8 +288,11 @@ filterOfficialComponents(allComponents, options = {}) {
     Object.entries(this.componentsRegistry).forEach(([name, componentCategory]) => {
       if (!category || componentCategory === category) {
         // Special components that don't need all files
+        const manifestEntry = this.getManifestEntry(name, componentCategory);
         let files;
-        if (componentCategory === 'Visual') {
+        if (manifestEntry?.files?.length) {
+          files = manifestEntry.files;
+        } else if (componentCategory === 'Visual') {
           // Logical routing components only need JS
           if (['Route', 'MultiRoute', 'Link'].includes(name)) {
             files = [`${name}.js`];
@@ -252,11 +332,12 @@ filterOfficialComponents(allComponents, options = {}) {
     const spinner = createSpinner(`Downloading ${componentName} 0/${total}`, this._quiet);
     const BINARY_EXTENSIONS = ['.eot', '.woff2', '.woff', '.ttf'];
     const worker = async (fileName) => {
-      const url = `${DOCS_REPO_BASE_URL}/${category}/${componentName}/${fileName}`;
+      const url = `${getRepoBaseUrl()}/${category}/${componentName}/${fileName}`;
       const localPath = path.join(targetPath, fileName);
       const isBinary = BINARY_EXTENSIONS.some(ext => fileName.endsWith(ext));
       try {
         const content = await fetchWithRetry(url, 3, 500, isBinary);
+        await fs.ensureDir(path.dirname(localPath));
         if (isBinary) {
           await fs.writeFile(localPath, Buffer.from(content));
         } else {
@@ -315,9 +396,9 @@ filterOfficialComponents(allComponents, options = {}) {
         .reduce((obj, key) => { obj[key] = componentsObj[key]; return obj; }, {});
       const newContent = `const components = ${JSON.stringify(sorted, null, 2)};\n\nexport default components;\n`;
       await fs.writeFile(componentsPath, newContent, 'utf8');
-      Print.registryUpdate(`Registered ${componentName} in local components.js`);
+      if (!this._quiet) Print.registryUpdate(`Registered ${componentName} in local components.js`);
     } else {
-      Print.info(`${componentName} already exists in local registry`);
+      if (!this._quiet) Print.info(`${componentName} already exists in local registry`);
     }
   }
 
@@ -416,9 +497,11 @@ filterOfficialComponents(allComponents, options = {}) {
 
       await this.updateLocalRegistrySafe(componentName, category);
 
-      Print.success(`${componentName} installed successfully from official repository!`);
-      console.log(`Location: ${[folderSuffix, categoryPath, componentName].join('/').replace(/\/+/g, '/')}/`);
-      console.log(`Files: ${downloadedFiles.join(', ')}`);
+      if (!this._quiet) {
+        Print.success(`${componentName} installed successfully from official repository!`);
+        console.log(`Location: ${[folderSuffix, categoryPath, componentName].join('/').replace(/\/+/g, '/')}/`);
+        console.log(`Files: ${downloadedFiles.join(', ')}`);
+      }
 
       // Resolve and install what this component pulls in: other components via
       // slice.build('X') or relative imports, and helper .js modules it imports.
@@ -431,6 +514,15 @@ filterOfficialComponents(allComponents, options = {}) {
           // the repo folder layout used by the download URLs.
           const repoRelPath = `${category}/${componentName}/${componentName}.js`;
           await this.resolveDependencies(jsText, repoRelPath, seen, force);
+        }
+      }
+
+      // Record installed baseline hash in slice-components.lock.json for safe future syncs.
+      try {
+        await this.recordComponentLockSafe(componentName, category);
+      } catch (lockErr) {
+        if (!this._quiet && process.env.SLICE_DEBUG === '1') {
+          Print.warning(`Could not update slice-components.lock.json for ${componentName}: ${lockErr.message}`);
         }
       }
 
@@ -548,11 +640,11 @@ filterOfficialComponents(allComponents, options = {}) {
     const localPath = getPath(import.meta.url, folderSuffix, 'Components', ...segments);
 
     if (await fs.pathExists(localPath) && !force) {
-      Print.info(`↳ helper module ${repoRelPath} already present — skipping`);
+      if (!this._quiet) Print.info(`↳ helper module ${repoRelPath} already present — skipping`);
       return;
     }
 
-    const url = `${DOCS_REPO_BASE_URL}/${repoRelPath}`;
+    const url = `${getRepoBaseUrl()}/${repoRelPath}`;
     let content;
     try {
       content = await fetchWithRetry(url, 3, 500, false);
@@ -564,7 +656,7 @@ filterOfficialComponents(allComponents, options = {}) {
 
     await fs.ensureDir(path.dirname(localPath));
     await fs.writeFile(localPath, content, 'utf8');
-    Print.registryUpdate(`↳ helper module ${repoRelPath}`);
+    if (!this._quiet) Print.registryUpdate(`↳ helper module ${repoRelPath}`);
 
     // A helper can import further helpers or build components.
     await this.resolveDependencies(content, repoRelPath, seen, force);
@@ -575,7 +667,7 @@ filterOfficialComponents(allComponents, options = {}) {
     // One shared visited-set so a dependency shared by several requested
     // components (e.g. DataGridEngine under both Table and Pagination) installs once.
     const seen = new Set();
-    Print.info(`Getting ${componentNames.length} ${category} components from official repository...`);
+    if (!this._quiet) Print.info(`Getting ${componentNames.length} ${category} components from official repository...`);
     const total = componentNames.length;
     let done = 0;
     const spinner = createSpinner(`Installing 0/${total}`, this._quiet);
@@ -584,7 +676,7 @@ filterOfficialComponents(allComponents, options = {}) {
         const result = await this.installComponent(componentName, category, force, { seen, withDeps });
         results.push({ name: componentName, success: result });
       } catch (error) {
-        Print.componentError(componentName, 'getting', error.message);
+        if (!this._quiet) Print.componentError(componentName, 'getting', error.message);
         results.push({ name: componentName, success: false, error: error.message });
       } finally {
         done += 1;
@@ -598,91 +690,354 @@ filterOfficialComponents(allComponents, options = {}) {
     const successful = results.filter(r => r.success).length;
     const failed = results.filter(r => !r.success).length;
 
-    Print.newLine();
-    Print.summary(successful, failed, componentNames.length);
+    if (!this._quiet) {
+      Print.newLine();
+      Print.summary(successful, failed, componentNames.length);
+    }
 
     return results;
   }
 
-  async updateAllComponents(force = false) {
-    Print.info('Looking for updatable Visual components...');
-    
-    const allUpdatableComponents = await this.findUpdatableComponents();
-    
-    // Filter only Visual components
-    const updatableComponents = allUpdatableComponents.filter(comp => comp.category === 'Visual');
-    
-    if (updatableComponents.length === 0) {
-      Print.info('No local Visual components found that match the official repository');
-      Print.info('Use "slice browse" to see available components');
+  async inspectComponentsSync({ includeService = true, filterNames = null } = {}) {
+    await this._ensureConfig();
+    const projectRoot = getProjectRoot(import.meta.url);
+    const isProduction = this.config?.production?.enabled === true;
+    const folderSuffix = isProduction ? 'dist' : 'src';
+    const componentsRoot = getPath(import.meta.url, folderSuffix, 'Components');
+    const lock = await readLockfile(projectRoot);
+    const allLocal = await this.findUpdatableComponents();
+
+    const normalizedFilter = Array.isArray(filterNames) && filterNames.length > 0
+      ? new Set(filterNames.map((n) => String(n).trim().toLowerCase()))
+      : null;
+
+    const candidates = allLocal.filter((comp) => {
+      if (!includeService && comp.category !== 'Visual') return false;
+      if (normalizedFilter && !normalizedFilter.has(comp.name.toLowerCase())) return false;
       return true;
+    });
+
+    const entries = [];
+    for (const comp of candidates) {
+      const key = `${comp.category}/${comp.name}`;
+      const upstream = this.getManifestEntry(comp.name, comp.category);
+      if (!upstream) continue;
+      const local = await hashLocalComponent({
+        componentsRoot,
+        category: comp.category,
+        name: comp.name,
+        manifestEntry: upstream
+      });
+      const lockEntry = lock?.components?.[key] || null;
+      const classification = classifyComponentSyncState({ local, lockEntry, upstream });
+      entries.push({
+        key,
+        name: comp.name,
+        category: comp.category,
+        path: comp.path,
+        status: classification.status,
+        hasLocalMarker: classification.hasLocalMarker,
+        localHash: local.contentHash,
+        installedHash: lockEntry?.contentHash || null,
+        upstreamHash: upstream.contentHash,
+        installedCommit: lockEntry?.upstreamCommit || null,
+        upstreamCommit: upstream.lastChanged?.commit || this.registryManifest?.commit || null,
+        changedFiles: classification.changedFiles,
+        localModifiedFiles: classification.localModifiedFiles,
+        upstreamChangedFiles: classification.upstreamChangedFiles,
+        lastChanged: upstream.lastChanged || null,
+        recentChanges: upstream.recentChanges || []
+      });
     }
 
-    // Show statistics if there are Service components that won't be synced
-    const serviceComponents = allUpdatableComponents.filter(comp => comp.category === 'Service');
-    if (serviceComponents.length > 0) {
+    const counts = {
+      total: entries.length,
+      upToDate: entries.filter((e) => e.status === 'up-to-date').length,
+      updatesAvailable: entries.filter((e) => e.status === 'update-available').length,
+      localModified: entries.filter((e) => e.status === 'local-modified').length,
+      conflicts: entries.filter((e) => e.status === 'conflict').length,
+      diverged: entries.filter((e) => e.status === 'diverged').length
+    };
+
+    return {
+      registryVersion: this.registryManifest?.version || null,
+      upstreamCommit: this.registryManifest?.commit || null,
+      lockfilePresent: Boolean(lock),
+      componentsRoot,
+      counts,
+      components: entries
+    };
+  }
+
+  async computeComponentDiffs(inspection) {
+    const differing = inspection.components.filter((c) => c.status !== 'up-to-date');
+    const results = [];
+
+    for (const comp of differing) {
+      const diffs = [];
+      for (const change of comp.changedFiles) {
+        const localPath = path.join(inspection.componentsRoot, change.file);
+        const localExists = await fs.pathExists(localPath);
+        const localText = localExists ? await fs.readFile(localPath, 'utf8') : '';
+        let upstreamText = '';
+        let fetchError = null;
+        if (change.state !== 'removed-upstream') {
+          try {
+            upstreamText = await fetchWithRetry(`${getRepoBaseUrl()}/${change.file}`, 2, 300, false);
+          } catch (err) {
+            fetchError = err.message;
+          }
+        }
+        const preview = fetchError
+          ? { lines: [], omitted: 0 }
+          : buildCompactDiffPreview(localText, upstreamText);
+        diffs.push({
+          file: change.file,
+          state: change.state,
+          fetchError,
+          preview: preview.lines,
+          omittedLines: preview.omitted
+        });
+      }
+      results.push({
+        name: comp.name,
+        category: comp.category,
+        status: comp.status,
+        hasLocalMarker: comp.hasLocalMarker,
+        installedCommit: comp.installedCommit,
+        upstreamCommit: comp.upstreamCommit,
+        changedFiles: comp.changedFiles,
+        lastChanged: comp.lastChanged,
+        recentChanges: comp.recentChanges,
+        diffs
+      });
+    }
+
+    return results;
+  }
+
+  async updateAllComponents(force = false, options = {}) {
+    const yes = Boolean(options?.yes);
+    const includeService = Boolean(options?.includeService);
+    const asJson = Boolean(options?.json || this._quiet);
+
+    // Smart manifest-aware sync when registry-manifest.json is available.
+    if (this.registryManifest) {
+      const inspection = await this.inspectComponentsSync({ includeService });
+      if (inspection.components.length === 0) {
+        if (!asJson) {
+          Print.info('No local Visual components found that match the official repository');
+          Print.info('Use "slice browse" to see available components');
+        }
+        return {
+          ok: true,
+          updated: [],
+          upToDate: [],
+          preserved: [],
+          failed: [],
+          inspection
+        };
+      }
+
+      const upToDate = inspection.components.filter((c) => c.status === 'up-to-date');
+      const safeUpdates = inspection.components.filter((c) => c.status === 'update-available');
+      const protectedComps = inspection.components.filter(
+        (c) => c.status === 'local-modified' || c.status === 'conflict' || c.status === 'diverged'
+      );
+
+      const toUpdate = force ? [...safeUpdates, ...protectedComps] : [...safeUpdates];
+      const preserved = force ? [] : protectedComps;
+
+      for (const comp of preserved) {
+        const reason = comp.status === 'conflict'
+          ? `Both local copy and upstream changed (${comp.changedFiles.map((f) => f.file).join(', ')})`
+          : comp.status === 'local-modified'
+            ? `Local modifications detected${comp.hasLocalMarker ? ' (// slice-local:)' : ''}; upstream unchanged`
+            : `Differs from upstream without a slice-components.lock.json baseline${comp.hasLocalMarker ? ' (// slice-local:)' : ''}`;
+        this._findings.push({
+          severity: 'warning',
+          code: 'sync.local-modifications-preserved',
+          file: `src/Components/${comp.category}/${comp.name}`,
+          line: null,
+          component: comp.name,
+          prop: null,
+          message: `${comp.name} skipped to preserve local changes: ${reason}.`,
+          fix: `Inspect with "slice sync --diff ${comp.name}", or overwrite explicitly with "slice get ${comp.name}${comp.category === 'Service' ? ' --service' : ''} --force".`
+        });
+      }
+
+      if (toUpdate.length === 0) {
+        if (!asJson) {
+          if (upToDate.length > 0) {
+            Print.success(`${upToDate.length} component(s) already up to date.`);
+          }
+          if (preserved.length > 0) {
+            for (const f of this._findings) console.error(formatAgenticIssue(f));
+          }
+        }
+        return {
+          ok: true,
+          updated: [],
+          upToDate: upToDate.map((c) => c.name),
+          preserved: preserved.map((c) => ({ name: c.name, category: c.category, status: c.status })),
+          failed: [],
+          inspection
+        };
+      }
+
+      if (!force && !yes) {
+        if (!isInteractive() || asJson) {
+          failNonInteractive({
+            command: 'slice sync',
+            reason: `Updating ${toUpdate.length} component(s) requires confirmation.`,
+            fixCommand: `slice sync -y${asJson ? ' --json' : ''}`,
+            json: asJson
+          });
+          return {
+            ok: false,
+            updated: [],
+            upToDate: upToDate.map((c) => c.name),
+            preserved: preserved.map((c) => ({ name: c.name, category: c.category, status: c.status })),
+            failed: [],
+            inspection,
+            alreadyReported: true
+          };
+        }
+        Print.newLine();
+        Print.subtitle(`Found ${toUpdate.length} component(s) ready to update`);
+        for (const comp of toUpdate) {
+          const summary = comp.lastChanged?.subject ? ` — ${comp.lastChanged.date}: ${comp.lastChanged.subject}` : '';
+          console.log(`  ${comp.name} (${comp.category})${summary}`);
+        }
+        const { confirmUpdate } = await inquirer.prompt([
+          {
+            type: 'confirm',
+            name: 'confirmUpdate',
+            message: `Update these ${toUpdate.length} component(s) from the official registry?`,
+            default: true
+          }
+        ]);
+        if (!confirmUpdate) {
+          Print.info('Update cancelled by user');
+          return {
+            ok: false,
+            updated: [],
+            upToDate: upToDate.map((c) => c.name),
+            preserved: preserved.map((c) => ({ name: c.name, category: c.category, status: c.status })),
+            failed: [],
+            inspection
+          };
+        }
+      }
+
+      const byCategory = new Map();
+      for (const comp of toUpdate) {
+        const list = byCategory.get(comp.category) || [];
+        list.push(comp.name);
+        byCategory.set(comp.category, list);
+      }
+
+      const allResults = [];
+      for (const [cat, names] of byCategory.entries()) {
+        const res = await this.installMultipleComponents(names, cat, true);
+        allResults.push(...res.map((r) => ({ ...r, category: cat })));
+      }
+
+      const updated = allResults.filter((r) => r.success).map((r) => r.name);
+      const failed = allResults.filter((r) => !r.success);
+
+      if (!asJson) {
+        Print.newLine();
+        Print.title('Sync summary');
+        if (updated.length > 0) Print.success(`Updated: ${updated.join(', ')}`);
+        if (upToDate.length > 0) Print.info(`Already up to date: ${upToDate.length}`);
+        if (preserved.length > 0) {
+          for (const f of this._findings) console.error(formatAgenticIssue(f));
+        }
+        if (failed.length > 0) {
+          Print.error(`Failed: ${failed.map((f) => f.name).join(', ')}`);
+        }
+      }
+
+      return {
+        ok: failed.length === 0,
+        updated,
+        upToDate: upToDate.map((c) => c.name),
+        preserved: preserved.map((c) => ({ name: c.name, category: c.category, status: c.status })),
+        failed: failed.map((f) => ({ name: f.name, error: f.error || 'update failed' })),
+        inspection
+      };
+    }
+
+    // Legacy fallback when registry-manifest.json is unavailable (e.g. older remote).
+    if (!asJson) Print.info('Looking for updatable Visual components...');
+    const allUpdatableComponents = await this.findUpdatableComponents();
+    const updatableComponents = allUpdatableComponents.filter((comp) => includeService || comp.category === 'Visual');
+    if (updatableComponents.length === 0) {
+      if (!asJson) {
+        Print.info('No local Visual components found that match the official repository');
+        Print.info('Use "slice browse" to see available components');
+      }
+      return { ok: true, updated: [], upToDate: [], preserved: [], failed: [] };
+    }
+
+    const serviceComponents = allUpdatableComponents.filter((comp) => comp.category === 'Service');
+    if (!includeService && serviceComponents.length > 0 && !asJson) {
       Print.info(`Found ${serviceComponents.length} Service components (skipped - sync only affects Visual components)`);
     }
 
-    Print.newLine();
-    Print.subtitle(`Found ${updatableComponents.length} updatable Visual components`);
-    Print.newLine();
-    updatableComponents.forEach(comp => {
-      console.log(`  ${comp.name} (${comp.category})`);
-    });
-
-    if (!force) {
-      if (!isInteractive()) {
-        return failNonInteractive({
+    if (!force && !yes) {
+      if (!isInteractive() || asJson) {
+        failNonInteractive({
           command: 'slice sync',
           reason: `Updating ${updatableComponents.length} Visual component(s) requires confirmation.`,
-          fixCommand: 'slice sync --force'
+          fixCommand: `slice sync --force${asJson ? ' --json' : ''}`,
+          json: asJson
         });
+        return { ok: false, updated: [], upToDate: [], preserved: [], failed: [], alreadyReported: true };
       }
+      Print.newLine();
+      Print.subtitle(`Found ${updatableComponents.length} updatable Visual components`);
+      Print.newLine();
+      updatableComponents.forEach((comp) => console.log(`  ${comp.name} (${comp.category})`));
       const { confirmUpdate } = await inquirer.prompt([
         {
           type: 'confirm',
           name: 'confirmUpdate',
-          message: `Do you want to update these Visual components to the repository versions?`,
+          message: 'Do you want to update these Visual components to the repository versions?',
           default: true
         }
       ]);
-
       if (!confirmUpdate) {
         Print.info('Update cancelled by user');
-        return false;
+        return { ok: false, updated: [], upToDate: [], preserved: [], failed: [] };
       }
     }
 
-    // Only update Visual components
-    const visualComponentNames = updatableComponents.map(c => c.name);
-    
-    Print.info(`Updating ${visualComponentNames.length} Visual components...`);
-    const results = await this.installMultipleComponents(visualComponentNames, 'Visual', true);
+    const visualNames = updatableComponents.filter((c) => c.category === 'Visual').map((c) => c.name);
+    const serviceNames = includeService ? updatableComponents.filter((c) => c.category === 'Service').map((c) => c.name) : [];
+    const results = [
+      ...(visualNames.length ? await this.installMultipleComponents(visualNames, 'Visual', true) : []),
+      ...(serviceNames.length ? await this.installMultipleComponents(serviceNames, 'Service', true) : [])
+    ];
+    const updated = results.filter((r) => r.success).map((r) => r.name);
+    const failed = results.filter((r) => !r.success);
 
-    // Final summary
-    const totalSuccessful = results.filter(r => r.success).length;
-    const totalFailed = results.filter(r => !r.success).length;
-
-    Print.newLine();
-    Print.title('Sync summary');
-    Print.success(`Visual components updated: ${totalSuccessful}`);
-    
-    if (totalFailed > 0) {
-      Print.error(`Visual components failed: ${totalFailed}`);
-    } else {
-      Print.success('All your Visual components are now updated to the latest official versions!');
-    }
-
-    // Additional information about Service components
-    if (serviceComponents.length > 0) {
+    if (!asJson) {
       Print.newLine();
-      Print.info(`Note: ${serviceComponents.length} Service components were found but not updated`);
-      Print.info('Service components maintain manual versioning - update them individually if needed');
-      Print.commandExample('Update Service component manually', 'slice get FetchManager --service --force');
+      Print.title('Sync summary');
+      Print.success(`Components updated: ${updated.length}`);
+      if (failed.length > 0) Print.error(`Components failed: ${failed.length}`);
+      else Print.success('All your Visual components are now updated to the latest official versions!');
     }
 
-    return totalFailed === 0;
+    return {
+      ok: failed.length === 0,
+      updated,
+      upToDate: [],
+      preserved: [],
+      failed: failed.map((f) => ({ name: f.name, error: f.error || 'update failed' }))
+    };
   }
 
   displayAvailableComponents() {
@@ -811,7 +1166,10 @@ async function getComponents(componentNames = [], options = {}) {
   sharedRegistry._findings = [];
 
   try {
-    await sharedRegistry.loadRegistry({ quiet: asJson });
+    await Promise.all([
+      sharedRegistry.loadRegistry({ quiet: asJson }),
+      sharedRegistry.loadRegistryManifest({ quiet: asJson })
+    ]);
   } catch (error) {
     return reportAgenticError({
       command: 'slice get',
@@ -976,27 +1334,218 @@ async function listComponents(options = {}) {
 // Sync components function
 async function syncComponents(options = {}) {
   const asJson = Boolean(options?.json);
+  const checkOnly = Boolean(options?.check);
+  const diffTarget = options?.diff;
+  const wantDiff = Boolean(diffTarget);
+  const includeService = Boolean(options?.includeService);
   sharedRegistry._quiet = asJson;
   sharedRegistry._findings = [];
+
   try {
-    await sharedRegistry.loadRegistry({ quiet: asJson });
-    const ok = await sharedRegistry.updateAllComponents(options.force);
-    if (asJson) {
+    await Promise.all([
+      sharedRegistry.loadRegistry({ quiet: asJson }),
+      sharedRegistry.loadRegistryManifest({ quiet: asJson })
+    ]);
+
+    if (checkOnly || wantDiff) {
+      if (!sharedRegistry.registryManifest) {
+        return reportAgenticError({
+          command: wantDiff ? 'slice sync --diff' : 'slice sync --check',
+          code: 'registry.manifest-unavailable',
+          message: 'Upstream registry-manifest.json is unavailable; cannot compare component hashes.',
+          fix: 'Verify network connectivity or publish agent/registry-manifest.json in slicejs-components.',
+          json: asJson
+        });
+      }
+
+      const filterNames = typeof diffTarget === 'string' && diffTarget.trim()
+        ? [diffTarget.trim()]
+        : null;
+      const inspection = await sharedRegistry.inspectComponentsSync({
+        includeService: true,
+        filterNames
+      });
+
+      if (filterNames && inspection.components.length === 0) {
+        return reportAgenticError({
+          command: 'slice sync --diff',
+          code: 'registry.component-not-installed',
+          component: filterNames[0],
+          message: `Installed official component "${filterNames[0]}" not found in this project.`,
+          fix: 'Run "slice sync --check --json" to list installed official registry components.',
+          json: asJson
+        });
+      }
+
+      if (wantDiff) {
+        const diffs = await sharedRegistry.computeComponentDiffs(inspection);
+        const findings = diffs.map((item) => ({
+          severity: 'warning',
+          code: `sync.${item.status}`,
+          file: `src/Components/${item.category}/${item.name}`,
+          line: null,
+          component: item.name,
+          prop: null,
+          message: `${item.name} (${item.status}): ${item.changedFiles.length} file(s) differ from upstream.`,
+          fix: item.status === 'update-available'
+            ? 'Run "slice sync -y" to apply clean updates.'
+            : `Review the diff above; overwrite explicitly with "slice get ${item.name}${item.category === 'Service' ? ' --service' : ''} --force".`
+        }));
+        const nextSteps = diffs.length > 0
+          ? ['Run "slice sync -y" to apply safe updates while preserving local customizations, or "slice get <Name> --force" to overwrite a specific component.']
+          : [];
+
+        if (asJson) {
+          reportCommandGate({
+            ok: true,
+            command: 'slice sync --diff',
+            findings,
+            data: {
+              registryVersion: inspection.registryVersion,
+              upstreamCommit: inspection.upstreamCommit,
+              lockfilePresent: inspection.lockfilePresent,
+              counts: inspection.counts,
+              components: diffs
+            },
+            nextSteps,
+            json: true
+          });
+          return true;
+        }
+
+        if (diffs.length === 0) {
+          Print.success('All inspected registry components match upstream.');
+          return true;
+        }
+
+        Print.title(`Component sync diff (registry v${inspection.registryVersion || 'unknown'})`);
+        for (const item of diffs) {
+          Print.newLine();
+          Print.subtitle(`${item.name} (${item.category}) — ${item.status}${item.hasLocalMarker ? ' [slice-local]' : ''}`);
+          if (item.recentChanges.length > 0) {
+            Print.info('Recent upstream changes:');
+            for (const c of item.recentChanges.slice(0, 3)) {
+              console.log(`  - ${c.date} (${c.commit}): ${c.subject}`);
+            }
+          }
+          for (const d of item.diffs) {
+            Print.info(`File: ${d.file} (${d.state})`);
+            if (d.fetchError) {
+              Print.warning(`Could not fetch upstream file: ${d.fetchError}`);
+            } else {
+              for (const line of d.preview) console.log(`  ${line}`);
+              if (d.omittedLines > 0) console.log(`  ... (${d.omittedLines} more differing line(s))`);
+            }
+          }
+        }
+        return true;
+      }
+
+      // --check mode
+      const findings = [];
+      for (const comp of inspection.components) {
+        if (comp.status === 'up-to-date') continue;
+        const changeHint = comp.lastChanged?.subject
+          ? ` Latest upstream: ${comp.lastChanged.date} (${comp.lastChanged.commit}) ${comp.lastChanged.subject}.`
+          : '';
+        findings.push({
+          severity: 'warning',
+          code: `sync.${comp.status}`,
+          file: `src/Components/${comp.category}/${comp.name}`,
+          line: null,
+          component: comp.name,
+          prop: null,
+          message: `${comp.name} (${comp.category}) is ${comp.status}${comp.hasLocalMarker ? ' [slice-local]' : ''} (${comp.changedFiles.length} differing file(s)).${changeHint}`,
+          fix: comp.status === 'update-available'
+            ? 'Run "slice sync -y" to update untouched components safely.'
+            : `Run "slice sync --diff ${comp.name}" to inspect differences before overwriting.`
+        });
+      }
+
+      const nextSteps = [];
+      if (inspection.counts.updatesAvailable > 0) {
+        nextSteps.push('Run "slice sync -y" to update untouched components safely while preserving local modifications.');
+      }
+      if (inspection.counts.conflicts > 0 || inspection.counts.diverged > 0 || inspection.counts.localModified > 0) {
+        nextSteps.push('Run "slice sync --diff <ComponentName>" to inspect local customizations vs upstream changes.');
+      }
+
+      if (asJson) {
+        reportCommandGate({
+          ok: true,
+          command: 'slice sync --check',
+          findings,
+          data: {
+            registryVersion: inspection.registryVersion,
+            upstreamCommit: inspection.upstreamCommit,
+            lockfilePresent: inspection.lockfilePresent,
+            counts: inspection.counts,
+            components: inspection.components.map(({ path: _p, ...rest }) => rest)
+          },
+          nextSteps,
+          json: true
+        });
+        return true;
+      }
+
+      Print.title(`Component sync check (registry v${inspection.registryVersion || 'unknown'})`);
+      Print.info(
+        `Total: ${inspection.counts.total} | up-to-date: ${inspection.counts.upToDate} | updates: ${inspection.counts.updatesAvailable} | local-modified: ${inspection.counts.localModified} | conflicts: ${inspection.counts.conflicts} | diverged: ${inspection.counts.diverged}`
+      );
+      if (findings.length === 0) {
+        Print.success('All installed official components match the latest registry.');
+      } else {
+        Print.newLine();
+        for (const f of findings) console.error(formatAgenticIssue(f));
+        if (nextSteps.length > 0) {
+          console.error('\nHow to proceed');
+          nextSteps.forEach((step, idx) => console.error(`  ${idx + 1}. ${step}`));
+        }
+      }
+      return true;
+    }
+
+    // Write sync mode
+    const outcome = await sharedRegistry.updateAllComponents(Boolean(options.force), {
+      yes: Boolean(options.yes),
+      includeService,
+      json: asJson
+    });
+
+    if (asJson && !outcome.alreadyReported) {
+      const failedFindings = (outcome.failed || []).map((f) => ({
+        severity: 'error',
+        code: 'registry.sync-component-failed',
+        file: null,
+        line: null,
+        component: f.name,
+        prop: null,
+        message: f.error || `Failed to update "${f.name}".`,
+        fix: `Re-run "slice get ${f.name} --force".`
+      }));
       reportCommandGate({
-        ok: Boolean(ok),
+        ok: Boolean(outcome.ok),
         command: 'slice sync',
-        findings: sharedRegistry._findings,
-        data: { force: Boolean(options.force) },
+        findings: [...sharedRegistry._findings, ...failedFindings],
+        data: {
+          force: Boolean(options.force),
+          yes: Boolean(options.yes),
+          includeService,
+          updated: outcome.updated || [],
+          upToDate: outcome.upToDate || [],
+          preserved: outcome.preserved || [],
+          failed: (outcome.failed || []).map((f) => f.name)
+        },
         json: true
       });
     }
-    return Boolean(ok);
+    return Boolean(outcome.ok);
   } catch (error) {
     return reportAgenticError({
       command: 'slice sync',
       code: 'registry.sync-failed',
       message: `Could not sync components from official repository: ${error.message}`,
-      fix: 'Check your internet connection and re-run "slice sync --force".',
+      fix: 'Check your internet connection and re-run "slice sync --check" or "slice sync -y".',
       json: asJson
     });
   }

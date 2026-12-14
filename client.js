@@ -888,17 +888,25 @@ registryCommand
 // SYNC COMPONENTS FROM REGISTRY
 registryCommand
   .command("sync")
-  .description("Update installed components")
-  .option("-f, --force", "Force update without confirmation")
+  .description("Check, diff, or update installed official components")
+  .option("--check", "Read-only check for upstream updates, local modifications, and conflicts")
+  .option("--diff [component]", "Show file-level diff and recent upstream changes (optionally for one component)")
+  .option("-y, --yes", "Skip confirmation and apply safe updates while preserving local modifications")
+  .option("-f, --force", "Force overwrite even locally modified or diverged components without confirmation")
+  .option("--include-service", "Also update Service components during sync")
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
       const ok = await syncComponents({
+        check: options.check,
+        diff: options.diff,
+        yes: options.yes,
         force: options.force,
+        includeService: options.includeService,
         json: asJson
       });
-      if (ok) await syncAgentDocs({ quiet: asJson });
+      if (ok && !options.check && !options.diff) await syncAgentDocs({ quiet: asJson });
       return ok;
     });
   });
@@ -947,17 +955,25 @@ sliceClient
 
 sliceClient
   .command("sync")
-  .description("Update installed components")
-  .option("-f, --force", "Force update without confirmation")
+  .description("Check, diff, or update installed official components")
+  .option("--check", "Read-only check for upstream updates, local modifications, and conflicts")
+  .option("--diff [component]", "Show file-level diff and recent upstream changes (optionally for one component)")
+  .option("-y, --yes", "Skip confirmation and apply safe updates while preserving local modifications")
+  .option("-f, --force", "Force overwrite even locally modified or diverged components without confirmation")
+  .option("--include-service", "Also update Service components during sync")
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
       const ok = await syncComponents({
+        check: options.check,
+        diff: options.diff,
+        yes: options.yes,
         force: options.force,
+        includeService: options.includeService,
         json: asJson
       });
-      if (ok) await syncAgentDocs({ quiet: asJson });
+      if (ok && !options.check && !options.diff) await syncAgentDocs({ quiet: asJson });
       return ok;
     });
   });
