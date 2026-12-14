@@ -198,7 +198,7 @@ describe('bare imports inside relative helper modules', () => {
   test('a package imported only by a relative helper is resolved and bound in the helper', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-helper-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 
       const compDir = path.join(tmp, 'src', 'Components', 'Visual', 'Report');
       await fs.ensureDir(compDir);
@@ -249,7 +249,7 @@ describe('dynamic import() of bare packages in build', () => {
   test('a dynamically-imported package is bundled and the import() rewritten to the registry', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-dyn-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 
       const compDir = path.join(tmp, 'src', 'Components', 'Visual', 'Lazy');
       await fs.ensureDir(compDir);
@@ -290,7 +290,7 @@ describe('strict external mode (--strict-external)', () => {
   async function withMissingImportProject(fn) {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-strict-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
       const dir = path.join(tmp, 'src', 'Components', 'Visual', 'Broken');
       await fs.ensureDir(dir);
       await fs.writeFile(path.join(dir, 'Broken.js'), [
@@ -348,7 +348,7 @@ describe('production bundle runtime contract (registerAll) with an external dep'
   test('the generated bundle registers the component and its external dep resolves', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-prod-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 
       const dir = path.join(tmp, 'src', 'Components', 'Visual', 'Widget');
       await fs.ensureDir(dir);
@@ -414,7 +414,7 @@ describe('vendor-shared dedupe of external deps', () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-shared-'));
     try {
       // Make chalk resolvable from the temp project and route bundle writes there.
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 
       const makeComp = async (name) => {
         const dir = path.join(tmp, 'src', 'Components', 'Visual', name);
@@ -477,7 +477,7 @@ describe('vendor-shared dedupe of external deps', () => {
   test('a package shared between the critical bundle and a route is deduped into vendor-shared', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-crit-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 
       const makeComp = async (name, categoryType) => {
         const dir = path.join(tmp, 'src', 'Components', 'Visual', name);

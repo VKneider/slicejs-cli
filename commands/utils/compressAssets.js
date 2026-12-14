@@ -69,7 +69,7 @@ async function* walkFiles(dir) {
 export async function precompressDirectory(dir, options = {}) {
   const minSize = typeof options.minSize === 'number' ? options.minSize : DEFAULT_MIN_SIZE;
   const silent = Boolean(options.silent);
-  const stats = { files: 0, originalBytes: 0, gzipBytes: 0, brotliBytes: 0, errors: [] };
+  const stats = { files: 0, originalBytes: 0, gzipBytes: 0, brotliBytes: 0 };
 
   if (!await fs.pathExists(dir)) {
     return stats;
@@ -94,6 +94,7 @@ export async function precompressDirectory(dir, options = {}) {
       stats.gzipBytes += gz.length;
       stats.brotliBytes += br.length;
     } catch (error) {
+      if (!stats.errors) stats.errors = [];
       stats.errors.push({ file: filePath, message: error.message });
       if (!silent) {
         console.warn(`Warning: could not precompress ${filePath}: ${error.message}`);

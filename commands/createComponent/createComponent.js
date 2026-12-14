@@ -19,7 +19,8 @@ function createComponent(componentName, category, options = {}) {
             code: 'component.name-required',
             message: 'Component name is required.',
             fix: 'Re-run with: slice component create <ComponentName> -c AppComponents',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -31,7 +32,8 @@ function createComponent(componentName, category, options = {}) {
             component: componentName,
             message: `Invalid component name "${componentName}". Names must start with a letter and contain only alphanumeric characters (e.g. Button, UserCard, NavBar).`,
             fix: 'Re-run with an alphanumeric PascalCase name: slice component create UserCard -c AppComponents',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -47,7 +49,8 @@ function createComponent(componentName, category, options = {}) {
             component: componentName,
             message: `Component "${componentName}" already exists in your project.`,
             fix: `Choose a different name or delete it first: slice component delete ${componentName} -c ${category || '<Category>'} -y`,
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -63,7 +66,8 @@ function createComponent(componentName, category, options = {}) {
             component: componentName,
             message: `Invalid category "${category}". Available categories: ${availableCategories}.`,
             fix: `Re-run with a valid category: slice component create ${componentName} -c ${categories ? Object.keys(categories)[0] : 'AppComponents'}`,
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
     category = flagCategory.category;
@@ -88,7 +92,8 @@ function createComponent(componentName, category, options = {}) {
             file: 'src/sliceConfig.json',
             message: `Unsupported component type "${type}" for category "${category}". Only "Visual" and "Service" are supported.`,
             fix: `Set paths.components.${category}.type to "Visual" or "Service" in src/sliceConfig.json.`,
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -108,7 +113,8 @@ function createComponent(componentName, category, options = {}) {
             file: relComponentDir,
             message: `Failed to create component directory "${relComponentDir}": ${error.message}`,
             fix: 'Check filesystem permissions and re-run "slice component create".',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -124,7 +130,8 @@ function createComponent(componentName, category, options = {}) {
             file: path.relative(projectRoot, componentPath).replace(/\\/g, '/'),
             message: `Component file already exists at "${path.relative(projectRoot, componentPath).replace(/\\/g, '/')}".`,
             fix: 'Run "slice component list" to sync components.js or pick a different component name.',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -186,7 +193,8 @@ function createComponent(componentName, category, options = {}) {
             file: relComponentDir,
             message: `Failed to create component files: ${error.message}`,
             fix: 'Verify filesystem permissions and re-run "slice component create".',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 }

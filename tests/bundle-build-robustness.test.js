@@ -65,7 +65,7 @@ async function muted(fn) {
  */
 async function generateProject({ components, helpers = {}, size = 3000 }) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-robust-'));
-  await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+  await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 
   if (Object.keys(helpers).length > 0) {
     const sharedDir = path.join(tmp, 'src', 'Components', 'Visual', 'shared');

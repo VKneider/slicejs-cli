@@ -193,14 +193,19 @@ sliceClient
   .argument("[name]", "Project name (defaults to my-slice-app)")
   .option("-y, --yes", "Skip prompts")
   .option("--pm <packageManager>", "Package manager to use (pnpm or npm). Auto-detected when omitted")
+  .option("--json", "Print machine-readable JSON")
   .action(async (name, options) => {
+    const asJson = Boolean(options?.json);
     let projectName = name ? name.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '') : 'my-slice-app';
     if (!options.yes) {
-      if (!isInteractive()) {
+      if (!isInteractive() || asJson) {
         failNonInteractive({
           command: 'slice init',
-          reason: 'Interactive project name prompt requires a TTY.',
-          fixCommand: `slice init ${projectName} -y${options.pm ? ` --pm ${options.pm}` : ''}`
+          reason: asJson
+            ? 'JSON mode requires non-interactive flags.'
+            : 'Interactive project name prompt requires a TTY.',
+          fixCommand: `slice init ${projectName} -y${options.pm ? ` --pm ${options.pm}` : ''}${asJson ? ' --json' : ''}`,
+          json: asJson
         });
         return;
       }
@@ -233,7 +238,8 @@ sliceClient
         command: 'slice init',
         code: 'init.unsupported-pm',
         message: `Unsupported package manager "${packageManager}".`,
-        fix: `Re-run with --pm set to one of: ${SUPPORTED_PACKAGE_MANAGERS.join(', ')}.`
+        fix: `Re-run with --pm set to one of: ${SUPPORTED_PACKAGE_MANAGERS.join(', ')}.`,
+        json: asJson
       });
       return;
     }
@@ -242,7 +248,8 @@ sliceClient
         command: 'slice init',
         code: 'init.pm-unavailable',
         message: `Package manager "${packageManager}" is not available on this system.`,
-        fix: `Install "${packageManager}" or re-run with another available --pm.`
+        fix: `Install "${packageManager}" or re-run with another available --pm.`,
+        json: asJson
       });
       return;
     }
@@ -250,14 +257,15 @@ sliceClient
       const detected = detectPackageManager(null);
       if (detected) {
         packageManager = detected.name;
-      } else if (!options.yes && isInteractive()) {
+      } else if (!options.yes && !asJson && isInteractive()) {
         const available = getAvailablePackageManagers();
         if (available.length === 0) {
           reportAgenticError({
             command: 'slice init',
             code: 'init.no-pm',
             message: 'No supported package manager found (pnpm or npm).',
-            fix: 'Install pnpm or npm and re-run "slice init".'
+            fix: 'Install pnpm or npm and re-run "slice init".',
+            json: asJson
           });
           return;
         }
@@ -279,7 +287,8 @@ sliceClient
             command: 'slice init',
             code: 'init.no-pm',
             message: 'No supported package manager found (pnpm or npm).',
-            fix: 'Install pnpm or npm and re-run "slice init".'
+            fix: 'Install pnpm or npm and re-run "slice init".',
+            json: asJson
           });
           return;
         }
@@ -291,13 +300,14 @@ sliceClient
     if (fs.existsSync(projectDir)) {
       const contents = fs.readdirSync(projectDir);
       if (contents.length > 0) {
-        if (options.yes || !isInteractive()) {
+        if (options.yes || asJson || !isInteractive()) {
           reportAgenticError({
             command: 'slice init',
             code: 'init.dir-not-empty',
             file: projectName,
             message: `Directory "${projectName}" already exists and is not empty.`,
-            fix: `Choose an empty directory name (e.g. "slice init ${projectName}-2 -y") or clean "${projectName}" first.`
+            fix: `Choose an empty directory name (e.g. "slice init ${projectName}-2 -y") or clean "${projectName}" first.`,
+            json: asJson
           });
           return;
         }
@@ -322,7 +332,7 @@ sliceClient
     process.env.INIT_CWD = projectDir;
 
     await runWithVersionCheck(async () => {
-      return await initializeProject({ packageManager });
+      return await initializeProject({ packageManager, json: asJson });
     });
   });
 
@@ -356,8 +366,9 @@ buildCommand
   .description("Remove all generated bundles")
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
+    const asJson = Boolean(options?.json || buildCommand.opts().json);
     await runWithVersionCheck(async () => {
-      return await cleanBundles(options);
+      return await cleanBundles({ ...options, json: asJson });
     });
   });
 
@@ -366,8 +377,9 @@ buildCommand
   .description("Show information about generated bundles")
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
+    const asJson = Boolean(options?.json || buildCommand.opts().json);
     await runWithVersionCheck(async () => {
-      return await bundleInfo(options);
+      return await bundleInfo({ ...options, json: asJson });
     });
   });
 
@@ -428,7 +440,7 @@ sliceClient
   .option("--no-hmr", "Disable hot module reload (enabled by default)")
   .action(async (options) => {
     await withNodeEnv('development', () => runWithVersionCheck(async () => {
-      await startServer({
+      return await startServer({
         mode: 'development',
         port: parsePort(options.port),
         watch: options.hmr
@@ -443,7 +455,7 @@ sliceClient
   .option("-p, --port <port>", "Port for server")
   .action(async (options) => {
     await withNodeEnv('production', () => runWithVersionCheck(async () => {
-      await startServer({
+      return await startServer({
         mode: 'production',
         port: parsePort(options.port)
       });
@@ -735,7 +747,7 @@ docsCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await runDocsList(options);
+      return await runDocsList(options);
     });
   });
 
@@ -748,7 +760,7 @@ docsCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (query, options) => {
     await runWithVersionCheck(async () => {
-      await runDocsSearch(query, options);
+      return await runDocsSearch(query, options);
     });
   });
 
@@ -760,7 +772,7 @@ docsCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (ids, options) => {
     await runWithVersionCheck(async () => {
-      await runDocsGet(ids, options);
+      return await runDocsGet(ids, options);
     });
   });
 

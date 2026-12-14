@@ -241,3 +241,53 @@ test('slice translator init --json and slice version --json emit unified envelop
     await fs.remove(root);
   }
 });
+
+test('P2 polish: init --json, docs error envelope, and single startServer error without duplication', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-p2-polish-'));
+  try {
+    // 1. init --json without -y fails with structured JSON cli.non-interactive
+    const nonInteractive = runCli(['init', 'demo-app', '--json'], root);
+    assert.equal(nonInteractive.status, 1);
+    const nonIntJson = JSON.parse(nonInteractive.stdout);
+    assert.equal(nonIntJson.ok, false);
+    assert.equal(nonIntJson.command, 'slice init');
+    assert.equal(nonIntJson.findings[0].code, 'cli.non-interactive');
+    assert.match(nonIntJson.findings[0].fix, /slice init demo-app -y --json/);
+
+    // 2. init --json with unsupported --pm
+    const badPm = runCli(['init', 'demo-app', '-y', '--pm', 'bogus', '--json'], root);
+    assert.equal(badPm.status, 1);
+    const badPmJson = JSON.parse(badPm.stdout);
+    assert.equal(badPmJson.ok, false);
+    assert.equal(badPmJson.findings[0].code, 'init.unsupported-pm');
+
+    // 3. init --json on non-empty target directory
+    const existingDir = path.join(root, 'occupied');
+    await fs.ensureDir(existingDir);
+    await fs.writeFile(path.join(existingDir, 'keep.txt'), 'hi', 'utf8');
+    const occupied = runCli(['init', 'occupied', '-y', '--json'], root);
+    assert.equal(occupied.status, 1);
+    const occupiedJson = JSON.parse(occupied.stdout);
+    assert.equal(occupiedJson.ok, false);
+    assert.equal(occupiedJson.findings[0].code, 'init.dir-not-empty');
+
+    // 4. docs list with invalid source emits agentic JSON error
+    const badDocs = runCli(['docs', 'list', '--source', 'bogus', '--json'], root);
+    assert.equal(badDocs.status, 1);
+    const badDocsJson = JSON.parse(badDocs.stdout);
+    assert.equal(badDocsJson.ok, false);
+    assert.equal(badDocsJson.command, 'slice docs list');
+    assert.equal(badDocsJson.findings[0].code, 'docs.invalid-source');
+    assert.match(badDocsJson.findings[0].fix, /--source/);
+
+    // 5. dev outside a Slice project emits one structured error (no duplicate Print.error)
+    const devOutside = runCli(['dev', '--no-hmr'], root);
+    assert.equal(devOutside.status, 1);
+    assert.match(devOutside.stderr, /\[server\.missing-project\]/);
+    assert.match(devOutside.stderr, /→ Fix:/);
+    const errorMatches = devOutside.stderr.match(/Failed to start development server/g) || [];
+    assert.equal(errorMatches.length, 1, `Expected single error message, got:\n${devOutside.stderr}`);
+  } finally {
+    await fs.remove(root);
+  }
+});

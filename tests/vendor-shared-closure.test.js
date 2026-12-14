@@ -25,7 +25,7 @@ const padding = (tag) => Array.from({ length: 60 }, (_, i) =>
 
 async function buildProject(files) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-closure-'));
-  await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+  await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 
   const sharedDir = path.join(tmp, 'src', 'Components', 'Visual', 'shared');
   await fs.ensureDir(sharedDir);
@@ -162,7 +162,7 @@ describe('vendor-shared dependency closure', () => {
     // resolve undefined at runtime.
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-closure-third-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
       const sharedDir = path.join(tmp, 'src', 'Components', 'Visual', 'shared');
       await fs.ensureDir(sharedDir);
       await fs.writeFile(path.join(sharedDir, 'small.js'), 'export const TAG = "tag";\n');

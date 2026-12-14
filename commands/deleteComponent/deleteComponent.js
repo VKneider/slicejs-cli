@@ -17,7 +17,8 @@ function deleteComponent(componentName, category, options = {}) {
             code: 'component.name-required',
             message: 'Component name is required to delete.',
             fix: 'Re-run with: slice component delete <ComponentName> -c <Category> -y',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -29,7 +30,8 @@ function deleteComponent(componentName, category, options = {}) {
             component: componentName,
             message: `Invalid component name "${componentName}". Names must start with a letter and contain only alphanumeric characters.`,
             fix: 'Run "slice component list --json" to inspect valid component names.',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -49,7 +51,8 @@ function deleteComponent(componentName, category, options = {}) {
             component: componentName,
             message: `Invalid category "${category}". Available categories: ${availableCategories}.`,
             fix: 'Run "slice component list --json" to verify the component category.',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
     category = flagCategory.category;
@@ -68,7 +71,8 @@ function deleteComponent(componentName, category, options = {}) {
             file: relComponentDir,
             message: `Component "${componentName}" does not exist in category "${category}".`,
             fix: 'Run "slice component list --json" to check installed components and categories.',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -83,7 +87,8 @@ function deleteComponent(componentName, category, options = {}) {
                 file: relComponentDir,
                 message: `"${relComponentDir}" is not a valid component directory.`,
                 fix: 'Verify the path and remove the file manually if needed.',
-                json: asJson
+                json: asJson,
+                setExitCode: false
             });
         }
     } catch (error) {
@@ -94,7 +99,8 @@ function deleteComponent(componentName, category, options = {}) {
             file: relComponentDir,
             message: `Failed to access component directory "${relComponentDir}": ${error.message}`,
             fix: 'Check filesystem permissions and re-run "slice component delete".',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 
@@ -129,7 +135,8 @@ function deleteComponent(componentName, category, options = {}) {
             file: relComponentDir,
             message: `Failed to delete component "${componentName}" at "${relComponentDir}": ${error.message}`,
             fix: 'Close any process locking files inside that folder and re-run "slice component delete".',
-            json: asJson
+            json: asJson,
+            setExitCode: false
         });
     }
 }

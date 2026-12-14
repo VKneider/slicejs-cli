@@ -587,7 +587,7 @@ export function checkImages({ projectRoot, only = null, translator = null }) {
 
 // ── the command ─────────────────────────────────────────────────────────────
 
-import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
+import { formatAgenticIssue, reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 
 const STATUS = {
   written: 'written',
@@ -694,8 +694,8 @@ export default async function imagesCommand(options = {}, projectRoot) {
     if (result.patched) {
       Print.info(`Manifest: ${path.relative(projectRoot, result.patched.file)} (${result.patched.status})`);
     }
-    if (result.errors.length) {
-      for (const error of result.errors) Print.error(error);
+    if (findings.length) {
+      for (const finding of findings) console.error(formatAgenticIssue(finding));
       process.exitCode = 1;
       return false;
     }

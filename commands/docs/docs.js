@@ -1,4 +1,5 @@
 import Print from '../Print.js';
+import { reportAgenticError } from '../utils/DiagnosticReporter.js';
 
 const DEFAULT_FRAMEWORK_BASE_URL = 'https://raw.githubusercontent.com/VKneider/slicejs_docs/master/';
 const DEFAULT_COMPONENTS_MANIFEST_URL = 'https://raw.githubusercontent.com/VKneider/slicejs-components/master/agent/docs-manifest.json';
@@ -279,87 +280,155 @@ function parseMaxResults(value, fallback = 5) {
   return parsed;
 }
 
-export async function runDocsList(options = {}) {
-  const client = createDocsClient();
-  const documents = await client.list(options.source || 'all');
-  const entries = documents.map((document) => ({
-    doc_id: qualifiedId(document),
-    source: document.source,
-    catalog: document.catalog,
-    id: document.id,
-    title: document.title,
-    path: document.path,
-    sourcePath: document.sourcePath,
-    component: document.component,
-    kind: document.kind,
-    route: document.route || null,
-    tags: document.tags || [],
-    version: document.version || null,
-    revision: document.revision || null
-  }));
-  if (options.json) {
-    console.log(JSON.stringify(entries));
-    return entries;
+function classifyDocsError(error, command) {
+  const msg = error?.message || String(error);
+  if (/Unknown documentation source/i.test(msg)) {
+    return {
+      code: 'docs.invalid-source',
+      fix: 'Pass --source framework, --source components, or --source all.'
+    };
   }
+  if (/Documentation document not found/i.test(msg)) {
+    return {
+      code: 'docs.not-found',
+      fix: 'Run "slice docs list --json" or "slice docs search <query> --json" to find valid document IDs.'
+    };
+  }
+  if (/search query is required/i.test(msg)) {
+    return {
+      code: 'docs.missing-query',
+      fix: 'Provide a non-empty search query: slice docs search "<query>" --json'
+    };
+  }
+  if (/documentation ID is required/i.test(msg)) {
+    return {
+      code: 'docs.missing-id',
+      fix: 'Provide one or more IDs from "slice docs list --json", e.g. "slice docs get components:button --json".'
+    };
+  }
+  return {
+    code: 'docs.fetch-failed',
+    fix: `Check network connectivity or retry "${command} --json".`
+  };
+}
 
-  Print.title(`Documentation (${normalizeSource(options.source || 'all')})`);
-  for (const document of documents) {
-    const suffix = document.component ? ` [${document.kind}]` : '';
-    console.log(`- ${document.source}:${document.id} — ${document.title}${suffix}`);
+export async function runDocsList(options = {}) {
+  const asJson = Boolean(options?.json);
+  try {
+    const client = createDocsClient();
+    const documents = await client.list(options.source || 'all');
+    const entries = documents.map((document) => ({
+      doc_id: qualifiedId(document),
+      source: document.source,
+      catalog: document.catalog,
+      id: document.id,
+      title: document.title,
+      path: document.path,
+      sourcePath: document.sourcePath,
+      component: document.component,
+      kind: document.kind,
+      route: document.route || null,
+      tags: document.tags || [],
+      version: document.version || null,
+      revision: document.revision || null
+    }));
+    if (asJson) {
+      console.log(JSON.stringify(entries));
+      return entries;
+    }
+
+    Print.title(`Documentation (${normalizeSource(options.source || 'all')})`);
+    for (const document of documents) {
+      const suffix = document.component ? ` [${document.kind}]` : '';
+      console.log(`- ${document.source}:${document.id} — ${document.title}${suffix}`);
+    }
+    return entries;
+  } catch (error) {
+    const { code, fix } = classifyDocsError(error, 'slice docs list');
+    return reportAgenticError({
+      command: 'slice docs list',
+      code,
+      message: error.message,
+      fix,
+      json: asJson
+    });
   }
-  return entries;
 }
 
 export async function runDocsSearch(query, options = {}) {
-  if (!query || !query.trim()) throw new Error('A search query is required');
-  const client = createDocsClient();
-  const results = await client.search(query, {
-    source: options.source || 'all',
-    maxResults: parseMaxResults(options.maxResults),
-    snippetsPerDoc: parseMaxResults(options.snippetsPerDoc, 3)
-  });
+  const asJson = Boolean(options?.json);
+  try {
+    if (!query || !query.trim()) throw new Error('A search query is required');
+    const client = createDocsClient();
+    const results = await client.search(query, {
+      source: options.source || 'all',
+      maxResults: parseMaxResults(options.maxResults),
+      snippetsPerDoc: parseMaxResults(options.snippetsPerDoc, 3)
+    });
 
-  if (options.json) {
-    console.log(JSON.stringify(results));
-    return results;
-  }
-
-  Print.title(`Documentation search: ${query}`);
-  for (const result of results) {
-    console.log(`- ${result.doc_id} — ${result.title} (${result.relevance_score})`);
-    for (const snippet of result.snippets) {
-      console.log(`  ${snippet.section}: ${snippet.text}`);
+    if (asJson) {
+      console.log(JSON.stringify(results));
+      return results;
     }
+
+    Print.title(`Documentation search: ${query}`);
+    for (const result of results) {
+      console.log(`- ${result.doc_id} — ${result.title} (${result.relevance_score})`);
+      for (const snippet of result.snippets) {
+        console.log(`  ${snippet.section}: ${snippet.text}`);
+      }
+    }
+    if (results.length === 0) Print.info('No matching documentation found.');
+    return results;
+  } catch (error) {
+    const { code, fix } = classifyDocsError(error, 'slice docs search');
+    return reportAgenticError({
+      command: 'slice docs search',
+      code,
+      message: error.message,
+      fix,
+      json: asJson
+    });
   }
-  if (results.length === 0) Print.info('No matching documentation found.');
-  return results;
 }
 
 export async function runDocsGet(ids, options = {}) {
-  if (!ids || ids.length === 0) throw new Error('At least one documentation ID is required');
-  const client = createDocsClient();
-  const results = await client.get(ids, { source: options.source || 'all' });
+  const asJson = Boolean(options?.json);
+  try {
+    if (!ids || ids.length === 0) throw new Error('At least one documentation ID is required');
+    const client = createDocsClient();
+    const results = await client.get(ids, { source: options.source || 'all' });
 
-  if (options.json) {
-    console.log(JSON.stringify(results.length === 1 ? results[0] : results));
-    return results;
-  }
-
-  if (options.stdout) {
-    for (let index = 0; index < results.length; index += 1) {
-      if (index > 0) process.stdout.write('\n\n---\n\n');
-      process.stdout.write(results[index].content);
+    if (asJson) {
+      console.log(JSON.stringify(results.length === 1 ? results[0] : results));
+      return results;
     }
-    if (results.length > 0 && !results[results.length - 1].content.endsWith('\n')) process.stdout.write('\n');
-    return results;
-  }
 
-  for (const result of results) {
-    Print.title(`${result.title} (${result.doc_id})`);
-    console.log(result.content);
-    Print.info(`Source: ${result.metadata.rawUrl}`);
+    if (options.stdout) {
+      for (let index = 0; index < results.length; index += 1) {
+        if (index > 0) process.stdout.write('\n\n---\n\n');
+        process.stdout.write(results[index].content);
+      }
+      if (results.length > 0 && !results[results.length - 1].content.endsWith('\n')) process.stdout.write('\n');
+      return results;
+    }
+
+    for (const result of results) {
+      Print.title(`${result.title} (${result.doc_id})`);
+      console.log(result.content);
+      Print.info(`Source: ${result.metadata.rawUrl}`);
+    }
+    return results;
+  } catch (error) {
+    const { code, fix } = classifyDocsError(error, 'slice docs get');
+    return reportAgenticError({
+      command: 'slice docs get',
+      code,
+      message: error.message,
+      fix,
+      json: asJson
+    });
   }
-  return results;
 }
 
 export { normalizeSource, parseFrameworkLlm, scoreDocument };

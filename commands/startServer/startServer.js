@@ -11,6 +11,15 @@ import { loadConfigSync } from '../utils/loadConfig.js';
 import build from '../build/build.js';
 import { generateDocs, hasDocumentationScaffold } from '../docs/index.js';
 import { syncComponentsRegistry } from '../utils/componentCatalog.js';
+import { reportAgenticError } from '../utils/DiagnosticReporter.js';
+
+function createServerError(message, { code = 'server.start-failed', file = null, fix = null } = {}) {
+  const err = new Error(message);
+  err.code = code;
+  err.file = file;
+  err.fix = fix;
+  return err;
+}
 
 /**
  * Checks if a port is available
@@ -64,7 +73,11 @@ function startNodeServer(port, mode) {
 
     // Verify the file exists
     if (!fs.existsSync(apiIndexPath)) {
-      reject(new Error(`Server file not found: ${apiIndexPath}`));
+      reject(createServerError(`Server file not found: ${apiIndexPath}`, {
+        code: 'server.missing-entrypoint',
+        file: 'api/index.js',
+        fix: 'Create api/index.js or scaffold a project with "slice init <name> -y".'
+      }));
       return;
     }
 
@@ -198,7 +211,10 @@ export default async function startServer(options = {}) {
 
     // Verify project structure
     if (!await checkDevelopmentStructure()) {
-      throw new Error('Project structure not found. Run "slice init" first.');
+      throw createServerError('Project structure not found (missing src/ or api/).', {
+        code: 'server.missing-project',
+        fix: 'Run "slice init <project-name> -y" or cd into an existing Slice.js project root.'
+      });
     }
 
     // Keep the generated documentation current while developing. The build
@@ -222,7 +238,10 @@ export default async function startServer(options = {}) {
        // Check if the fallback is available
        const fallbackAvailable = await isPortAvailable(actualPort);
        if(!fallbackAvailable) {
-           throw new Error(`Ports ${port} and ${actualPort} are in use.`);
+           throw createServerError(`Ports ${port} and ${actualPort} are in use.`, {
+             code: 'server.ports-busy',
+             fix: `Stop the process holding port ${port} or pass an explicit port: slice ${mode === 'production' ? 'start' : 'dev'} -p <port>`
+           });
        }
        Print.info(`Port ${port} is busy; using ${actualPort}.`);
     }
@@ -236,7 +255,10 @@ export default async function startServer(options = {}) {
         Print.info('No production build found. Running "slice build"...');
         const success = await build({});
         if (!success) {
-          throw new Error('Build failed. Cannot start production server.');
+          throw createServerError('Build failed. Cannot start production server.', {
+            code: 'server.build-failed',
+            fix: 'Run "slice doctor && slice build" to inspect and fix build errors.'
+          });
         }
       }
       Print.info('Production mode: serving optimized files from /dist');
@@ -272,8 +294,13 @@ export default async function startServer(options = {}) {
 
   } catch (error) {
     Print.newLine();
-    Print.error(`Failed to start ${mode} server: ${error.message}`);
-    throw error;
+    return reportAgenticError({
+      command: mode === 'production' ? 'slice start' : 'slice dev',
+      code: error.code || 'server.start-failed',
+      file: error.file || null,
+      message: `Failed to start ${mode} server: ${error.message}`,
+      fix: error.fix || `Check api/index.js and src/sliceConfig.json, or try another port with "slice ${mode === 'production' ? 'start' : 'dev'} -p <port>".`
+    });
   }
 }
 

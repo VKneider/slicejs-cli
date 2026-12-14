@@ -13,7 +13,7 @@ import {
 } from '../utils/PackageManager.js';
 import { SLICE_SCRIPTS } from '../utils/sliceScripts.js';
 import { isInteractive } from '../utils/tty.js';
-import { reportAgenticError } from '../utils/DiagnosticReporter.js';
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 
 function startSpinner(text, quiet = false) {
     if (quiet || !isInteractive()) {
@@ -194,6 +194,9 @@ const STARTER_SERVICE_COMPONENTS = [
 ];
 
 export default async function initializeProject(options = {}) {
+    const asJson = Boolean(options?.json);
+    const findings = [];
+    const installStdio = asJson ? 'pipe' : 'inherit';
     try {
         const projectRoot = getProjectRoot(import.meta.url);
         const destinationApi = getApiPath(import.meta.url);
@@ -213,7 +216,7 @@ export default async function initializeProject(options = {}) {
         await ensureProjectManifest(projectRoot, packageManager);
         await ensureGitignore(projectRoot);
 
-        const fwSpinner = startSpinner('Ensuring latest Slice framework...');
+        const fwSpinner = startSpinner('Ensuring latest Slice framework...', asJson);
         let latestVersion = null;
         let installedVersion = null;
         let sliceBaseDir;
@@ -229,7 +232,7 @@ export default async function initializeProject(options = {}) {
                 installed = pkg.version;
             }
             if (!installed || (latestVersion && installed !== latestVersion)) {
-                execSync(installCommand(packageManager, frameworkPackage), { cwd: projectRoot, stdio: 'inherit' });
+                execSync(installCommand(packageManager, frameworkPackage), { cwd: projectRoot, stdio: installStdio });
             }
             // Verify the project itself, not whatever node_modules the CLI happens
             // to live in: a package manager can finish successfully without adding
@@ -244,7 +247,7 @@ export default async function initializeProject(options = {}) {
             }
             sliceBaseDir = getPath(import.meta.url, 'node_modules', 'slicejs-web-framework');
             fwSpinner.succeed(`slicejs-web-framework@${installedVersion || 'unknown'} ready`);
-            if (latestVersion && installedVersion && installedVersion !== latestVersion) {
+            if (!asJson && latestVersion && installedVersion && installedVersion !== latestVersion) {
                 Print.info(`Latest published is ${latestVersion}; your package manager resolved ${installedVersion} (release-age policy or cached registry).`);
             }
         } catch (err) {
@@ -258,6 +261,16 @@ export default async function initializeProject(options = {}) {
             if (await fs.pathExists(projectFramework)) {
                 sliceBaseDir = projectFramework;
                 fwSpinner.warn('Install did not run; using the slicejs-web-framework already in this project');
+                findings.push({
+                    severity: 'warning',
+                    code: 'init.framework-install-fallback',
+                    file: 'package.json',
+                    line: null,
+                    component: null,
+                    prop: null,
+                    message: 'Framework install did not run; reused slicejs-web-framework already present in this project.',
+                    fix: null
+                });
             } else {
                 fwSpinner.fail('Failed to install slicejs-web-framework');
                 const retry = installCommand(packageManager, latestVersion ? `slicejs-web-framework@${latestVersion}` : 'slicejs-web-framework');
@@ -265,7 +278,8 @@ export default async function initializeProject(options = {}) {
                     command: 'slice init',
                     code: 'init.framework-install-failed',
                     message: `Failed to install slicejs-web-framework: ${err.message}`,
-                    fix: `Retry with: ${retry}`
+                    fix: `Retry with: ${retry}`,
+                    json: asJson
                 });
             }
         }
@@ -273,7 +287,7 @@ export default async function initializeProject(options = {}) {
         // 0b. INSTALL THE CLI LOCALLY (devDependency) so the generated scripts
         // (`npm run dev` → `slice dev`) resolve via local delegation to a version
         // pinned per project, as the docs recommend.
-        const cliSpinner = startSpinner('Installing slicejs-cli as devDependency...');
+        const cliSpinner = startSpinner('Installing slicejs-cli as devDependency...', asJson);
         try {
             const cliPkgPath = getPath(import.meta.url, 'node_modules', 'slicejs-cli', 'package.json');
             const currentCliVersion = getRunningCliVersion();
@@ -288,12 +302,25 @@ export default async function initializeProject(options = {}) {
             }
 
             if (!installedCliVersion || (currentCliVersion && installedCliVersion !== currentCliVersion)) {
-                execSync(installCommand(packageManager, cliPackage, { dev: true }), { cwd: projectRoot, stdio: 'inherit' });
+                execSync(installCommand(packageManager, cliPackage, { dev: true }), { cwd: projectRoot, stdio: installStdio });
             }
             cliSpinner.succeed('slicejs-cli installed locally');
         } catch (err) {
             cliSpinner.warn('Could not install slicejs-cli locally — scripts will use the global CLI');
-            Print.info(`You can add it later with: ${installCommand(packageManager, `slicejs-cli@${getRunningCliVersion() || 'latest'}`, { dev: true })}`);
+            const cliInstallCmd = installCommand(packageManager, `slicejs-cli@${getRunningCliVersion() || 'latest'}`, { dev: true });
+            findings.push({
+                severity: 'warning',
+                code: 'init.local-cli-install-skipped',
+                file: 'package.json',
+                line: null,
+                component: null,
+                prop: null,
+                message: `Could not install slicejs-cli locally: ${err.message}`,
+                fix: `Install locally with: ${cliInstallCmd}`
+            });
+            if (!asJson) {
+                Print.info(`You can add it later with: ${cliInstallCmd}`);
+            }
         }
 
         // These derive from sliceBaseDir (which comes from npm install or fallback),
@@ -305,17 +332,18 @@ export default async function initializeProject(options = {}) {
             if (fs.existsSync(path.join(destinationApi, 'index.js'))) throw new Error(`api/index.js already exists: ${path.join(destinationApi, 'index.js')}`);
             if (fs.existsSync(destinationSrc)) throw new Error(`The "src" directory already exists: ${destinationSrc}`);
         } catch (error) {
-            Print.stack(error);
+            if (!asJson) Print.stack(error);
             return reportAgenticError({
                 command: 'slice init',
                 code: 'init.destination-exists',
                 message: `Validating destination directories failed: ${error.message}`,
-                fix: 'Initialize in an empty directory or pass a new project name: slice init <new-name> -y'
+                fix: 'Initialize in an empty directory or pass a new project name: slice init <new-name> -y',
+                json: asJson
             });
         }
 
         // 1. COPY ONLY api/index.js — the rest is imported from the framework package
-        const apiSpinner = startSpinner('Creating api/index.js...');
+        const apiSpinner = startSpinner('Creating api/index.js...', asJson);
         try {
             const srcIndex = path.join(apiDir, 'index.js');
             if (!fs.existsSync(srcIndex)) throw new Error(`api/index.js not found: ${srcIndex}`);
@@ -324,18 +352,19 @@ export default async function initializeProject(options = {}) {
             apiSpinner.succeed('api/index.js created successfully');
         } catch (error) {
             apiSpinner.fail('Error creating api/index.js');
-            Print.stack(error);
+            if (!asJson) Print.stack(error);
             return reportAgenticError({
                 command: 'slice init',
                 code: 'init.api-copy-failed',
                 file: 'api/index.js',
                 message: `Error creating api/index.js: ${error.message}`,
-                fix: 'Verify slicejs-web-framework installed cleanly and re-run "slice init".'
+                fix: 'Verify slicejs-web-framework installed cleanly and re-run "slice init".',
+                json: asJson
             });
         }
 
         // 2. CREATE BASIC SRC STRUCTURE (without copying Visual components)
-        const srcSpinner = startSpinner('Creating src structure...');
+        const srcSpinner = startSpinner('Creating src structure...', asJson);
         try {
             if (!fs.existsSync(srcDir)) throw new Error(`src folder not found: ${srcDir}`);
 
@@ -381,21 +410,22 @@ export default async function initializeProject(options = {}) {
             srcSpinner.succeed('Source structure created successfully');
         } catch (error) {
             srcSpinner.fail('Error creating source structure');
-            Print.stack(error);
+            if (!asJson) Print.stack(error);
             return reportAgenticError({
                 command: 'slice init',
                 code: 'init.src-copy-failed',
                 file: 'src',
                 message: `Error creating source structure: ${error.message}`,
-                fix: 'Check directory permissions and verify slicejs-web-framework installed cleanly.'
+                fix: 'Check directory permissions and verify slicejs-web-framework installed cleanly.',
+                json: asJson
             });
         }
 
         // 3. DOWNLOAD ALL VISUAL COMPONENTS FROM OFFICIAL REPOSITORY
         let visualResults = [];
-        const componentsSpinner = startSpinner('Loading component registry...');
+        const componentsSpinner = startSpinner('Loading component registry...', asJson);
         try {
-            const registry = new ComponentRegistry();
+            const registry = new ComponentRegistry({ quiet: asJson });
             await registry.loadRegistry();
 
             // Install only the Visual components the starter project uses.
@@ -416,27 +446,39 @@ export default async function initializeProject(options = {}) {
                 if (successful > 0 && failed === 0) {
                     componentsSpinner.succeed(`All ${successful} Visual components installed successfully`);
                 } else if (successful > 0) {
-                componentsSpinner.warn(`${successful} components installed, ${failed} failed`);
+                    componentsSpinner.warn(`${successful} components installed, ${failed} failed`);
+                } else {
+                    componentsSpinner.fail('Failed to install Visual components');
+                }
             } else {
-                componentsSpinner.fail('Failed to install Visual components');
+                componentsSpinner.warn('No Visual components found in registry');
+                if (!asJson) Print.info(`You can add components later using "${packageManager} run get -- <component-name>"`);
             }
-        } else {
-            componentsSpinner.warn('No Visual components found in registry');
-            Print.info(`You can add components later using "${packageManager} run get -- <component-name>"`);
-        }
 
         } catch (error) {
             componentsSpinner.fail('Could not download Visual components from official repository');
-            Print.error(`Repository error: ${error.message}`);
-            Print.info('Project initialized without Visual components');
-            Print.info(`You can add them later using "${packageManager} run get -- <component-name>"`);
+            findings.push({
+                severity: 'warning',
+                code: 'init.visual-registry-failed',
+                file: null,
+                line: null,
+                component: null,
+                prop: null,
+                message: `Could not download Visual components from registry: ${error.message}`,
+                fix: `Install components later with: ${packageManager} run get -- <component-name>`
+            });
+            if (!asJson) {
+                Print.error(`Repository error: ${error.message}`);
+                Print.info('Project initialized without Visual components');
+                Print.info(`You can add them later using "${packageManager} run get -- <component-name>"`);
+            }
         }
 
         // 3b. DOWNLOAD STARTER SERVICE COMPONENTS FROM OFFICIAL REPOSITORY
         let serviceResults = [];
-        const serviceSpinner = startSpinner('Installing starter Service components...');
+        const serviceSpinner = startSpinner('Installing starter Service components...', asJson);
         try {
-            const registry = new ComponentRegistry();
+            const registry = new ComponentRegistry({ quiet: asJson });
             await registry.loadRegistry();
 
             if (STARTER_SERVICE_COMPONENTS.length > 0) {
@@ -463,12 +505,24 @@ export default async function initializeProject(options = {}) {
             }
         } catch (error) {
             serviceSpinner.fail('Could not download Service components from official repository');
-            Print.error(`Repository error: ${error.message}`);
-            Print.info(`You can add them later using "${packageManager} run get -- <component-name>"`);
+            findings.push({
+                severity: 'warning',
+                code: 'init.service-registry-failed',
+                file: null,
+                line: null,
+                component: null,
+                prop: null,
+                message: `Could not download Service components from registry: ${error.message}`,
+                fix: `Install components later with: ${packageManager} run get -- <component-name>`
+            });
+            if (!asJson) {
+                Print.error(`Repository error: ${error.message}`);
+                Print.info(`You can add them later using "${packageManager} run get -- <component-name>"`);
+            }
         }
 
         // 4. CONFIGURE SCRIPTS IN PROJECT package.json
-        const pkgSpinner = startSpinner('Configuring npm scripts...');
+        const pkgSpinner = startSpinner('Configuring npm scripts...', asJson);
         try {
             const projectRoot = getProjectRoot(import.meta.url);
             const pkgPath = getPath(import.meta.url, 'package.json');
@@ -522,32 +576,90 @@ export default async function initializeProject(options = {}) {
             await fs.writeFile(pkgPath, JSON.stringify(pkg, null, 2), 'utf8');
             pkgSpinner.succeed('Package scripts configured');
         } catch (error) {
-        pkgSpinner.fail('Failed to configure npm scripts');
-        Print.error(error.message);
-        Print.stack(error);
+            pkgSpinner.fail('Failed to configure npm scripts');
+            findings.push({
+                severity: 'warning',
+                code: 'init.package-scripts-failed',
+                file: 'package.json',
+                line: null,
+                component: null,
+                prop: null,
+                message: `Failed to configure npm scripts: ${error.message}`,
+                fix: 'Check package.json and re-run "slice postinstall".'
+            });
+            if (!asJson) {
+                Print.error(error.message);
+                Print.stack(error);
+            }
         }
 
         // 5. SEED THE AGENT DOCUMENTATION
-        const docsSpinner = startSpinner('Documenting the project for agents...');
+        const docsSpinner = startSpinner('Documenting the project for agents...', asJson);
         try {
-            await generateDocs({ projectRoot, target: 'all' });
+            await generateDocs({ projectRoot, target: 'all', silent: asJson });
             docsSpinner.succeed('AGENTS.md, category guides, types and event docs created');
         } catch (error) {
             docsSpinner.warn('Project created, but the agent docs could not be generated');
-            Print.error(`Documentation error: ${error.message}`);
+            findings.push({
+                severity: 'warning',
+                code: 'init.docs-generate-failed',
+                file: 'AGENTS.md',
+                line: null,
+                component: null,
+                prop: null,
+                message: `Agent docs could not be generated: ${error.message}`,
+                fix: 'Run "slice docs generate" inside the project.'
+            });
+            if (!asJson) Print.error(`Documentation error: ${error.message}`);
         }
 
         const projectName = path.basename(process.cwd());
 
-        const failedCount = [...visualResults, ...serviceResults].filter(r => !r.success).length;
+        const failedComponents = [...visualResults, ...serviceResults].filter(r => !r.success);
+        const failedCount = failedComponents.length;
         if (failedCount > 0) {
             const suffix = failedCount === 1 ? '' : 's';
-            Print.warning(`${failedCount} component${suffix} failed to install. Retry with "${packageManager} run get -- <name>".`);
+            const msg = `${failedCount} component${suffix} failed to install. Retry with "${packageManager} run get -- <name>".`;
+            findings.push({
+                severity: 'warning',
+                code: 'init.components-partial-install',
+                file: null,
+                line: null,
+                component: null,
+                prop: null,
+                message: msg,
+                fix: `Retry failed components with: ${packageManager} run get -- <name>`
+            });
+            if (!asJson) Print.warning(msg);
         }
 
         const setupLintHint = packageManager === 'pnpm'
             ? 'pnpm exec slice setup lint --with-types'
             : 'npx slicejs-cli setup lint --with-types';
+
+        if (asJson) {
+            reportCommandGate({
+                ok: true,
+                command: 'slice init',
+                findings,
+                data: {
+                    projectName,
+                    projectRoot,
+                    packageManager,
+                    frameworkVersion: installedVersion || null,
+                    visualInstalled: visualResults.filter(r => r.success).map(r => r.name || r.component).filter(Boolean),
+                    serviceInstalled: serviceResults.filter(r => r.success).map(r => r.name || r.component).filter(Boolean),
+                    failedCount
+                },
+                nextSteps: [
+                    `cd ${projectName}`,
+                    `${packageManager} run dev`,
+                    setupLintHint
+                ],
+                json: true
+            });
+            return true;
+        }
 
         Print.success(`Project initialized in ${projectName}/`);
         Print.newLine();
@@ -561,12 +673,13 @@ export default async function initializeProject(options = {}) {
         return true;
 
     } catch (error) {
-        Print.stack(error);
+        if (!asJson) Print.stack(error);
         return reportAgenticError({
             command: 'slice init',
             code: 'init.unexpected-error',
             message: `Unexpected error initializing project: ${error.message}`,
-            fix: 'Re-run with SLICE_DEBUG=1 to inspect the stack trace.'
+            fix: 'Re-run with SLICE_DEBUG=1 to inspect the stack trace.',
+            json: asJson
         });
     }
 }

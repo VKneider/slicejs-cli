@@ -313,7 +313,7 @@ test('stripImports supports side-effect and multiline imports in fallback mode',
     assert.match(cleaned, /import '\/public\/effects\.js';/);
     assert.doesNotMatch(cleaned, /\/private\/effects\.js/);
     assert.doesNotMatch(cleaned, /from 'lit'/);
-    assert.ok(warnings.some((msg) => msg.includes('absolute import') && msg.includes('/private/effects.js') && msg.includes('[DemoComponent]')));
+    assert.ok(warnings.some((msg) => msg.includes('absolute import') && msg.includes('/private/effects.js') && msg.includes('(DemoComponent)')));
     // Bare imports are stripped silently now (resolved as external), no warning.
     assert.ok(!warnings.some((msg) => msg.includes('bare import')));
   } finally {

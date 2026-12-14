@@ -121,7 +121,7 @@ describe('a real project with a cycle fails to build', () => {
   test('generate() rejects instead of emitting a bundle that throws on load', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-cycle-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
       const sharedDir = path.join(tmp, 'src', 'Components', 'Visual', 'shared');
       await fs.ensureDir(sharedDir);
       await fs.writeFile(path.join(sharedDir, 'a.js'), "import { B } from './b.js';\nexport const A = 'a';\nexport const useB = () => B;\n");

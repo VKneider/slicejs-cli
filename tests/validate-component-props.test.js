@@ -63,13 +63,14 @@ describe('slice build gate', () => {
   test('build aborts (exit 1) when a component has a prop error', async () => {
     await withTestProject(async (root) => {
       await writeWidget(root, `{ x: { type: 'bogus' } }`);
-      const origExit = process.exit;
-      // Turn the hard exit into a catchable throw so it doesn't kill the runner.
-      process.exit = (code) => { throw new Error(`__slice_exit__:${code}`); };
+      const prevExitCode = process.exitCode;
       try {
-        await assert.rejects(() => build({ minify: false, obfuscate: false }), /__slice_exit__:1/);
+        process.exitCode = 0;
+        const ok = await build({ minify: false, obfuscate: false });
+        assert.equal(ok, false);
+        assert.equal(process.exitCode, 1);
       } finally {
-        process.exit = origExit;
+        process.exitCode = prevExitCode;
       }
     }, { visualComponents: ['Widget'] });
   });

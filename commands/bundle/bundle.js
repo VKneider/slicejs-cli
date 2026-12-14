@@ -334,7 +334,8 @@ export async function bundleInfo(options = {}) {
         file: 'dist/bundles/bundle.config.json',
         message: 'Bundle configuration not found.',
         fix: 'Run "slice build" first to generate production bundles.',
-        json: asJson
+        json: asJson,
+        setExitCode: false
       });
     }
 
@@ -390,7 +391,8 @@ export async function bundleInfo(options = {}) {
       file: 'dist/bundles/bundle.config.json',
       message: `Error reading bundle information: ${error.message}`,
       fix: 'Run "slice build" to regenerate dist/bundles/bundle.config.json.',
-      json: asJson
+      json: asJson,
+      setExitCode: false
     });
   }
 }

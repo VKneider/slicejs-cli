@@ -172,7 +172,7 @@ describe('emitted bundles are validated before being written', () => {
     // Structural guarantee: proves the guard covers critical, route, framework
     // and vendor-shared bundles, not just the paths a unit test happens to call.
     await withTmp(async (tmp) => {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 
       const makeComp = async (name) => {
         const dir = path.join(tmp, 'src', 'Components', 'Visual', name);

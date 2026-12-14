@@ -25,7 +25,7 @@ test('init command has -y / --yes option', () => {
 });
 
 test('init command action calls initializeProject with the chosen package manager', () => {
-  const hasCall = source.includes('initializeProject({ packageManager })');
+  const hasCall = /initializeProject\(\{\s*packageManager\b/.test(source);
   assert.ok(hasCall, 'init command action must call initializeProject passing the package manager');
 });
 

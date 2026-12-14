@@ -1,5 +1,4 @@
 import chokidar from 'chokidar';
-import chalk from 'chalk';
 import Print from '../Print.js';
 
 /**
@@ -8,7 +7,7 @@ import Print from '../Print.js';
  * @returns {FSWatcher} - Chokidar watcher
  */
 export default function setupWatcher(serverProcess, onRestart) {
-    Print.info('Watch mode enabled; monitoring changes');
+    Print.info('Watch mode enabled; monitoring changes in api/');
     Print.newLine();
 
     const watcher = chokidar.watch(['api/**/*'], {
@@ -33,7 +32,7 @@ export default function setupWatcher(serverProcess, onRestart) {
         clearTimeout(reloadTimeout);
         reloadTimeout = setTimeout(() => {
             if (onRestart) {
-                console.log(chalk.yellow('API change detected. Restarting server...'));
+                Print.warning(`API change detected (${changedPath}). Restarting server...`);
                 onRestart(changedPath);
             }
         }, 500);
@@ -44,10 +43,10 @@ export default function setupWatcher(serverProcess, onRestart) {
         .on('add', handleChange)
         .on('unlink', handleChange)
         .on('error', (error) => {
-            Print.error(`Watcher error: ${error.message}`);
+            Print.error(`Watcher error: ${error.message}. If file watching hits OS limits, run "slice dev --no-hmr".`);
         })
         .on('ready', () => {
-            console.log(chalk.gray('Watching for changes...'));
+            Print.info('Watching api/ for changes...');
             Print.newLine();
         });
 
@@ -61,6 +60,6 @@ export default function setupWatcher(serverProcess, onRestart) {
 export function stopWatcher(watcher) {
     if (watcher) {
         watcher.close();
-        console.log(chalk.gray('Watch mode stopped'));
+        Print.info('Watch mode stopped.');
     }
 }

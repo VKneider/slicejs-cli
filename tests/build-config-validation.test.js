@@ -12,7 +12,7 @@ import { createTestProject, cleanupTestProject } from './helpers/setup.js';
 test('slice build exits 1 when context.enabled and events disabled', async () => {
   const dir = await createTestProject();
   const prevInitCwd = process.env.INIT_CWD;
-  const realExit = process.exit;
+  const prevExitCode = process.exitCode;
   try {
     await fs.writeJson(path.join(dir, 'src', 'sliceConfig.json'), {
       server: { port: 3001 },
@@ -20,16 +20,15 @@ test('slice build exits 1 when context.enabled and events disabled', async () =>
       events: { enabled: false },
     });
     process.env.INIT_CWD = dir;
-
-    let exitCode = null;
-    process.exit = (code) => { exitCode = code; throw new Error('__process_exit__'); };
+    process.exitCode = 0;
 
     const build = (await import('../commands/build/build.js')).default;
-    // The guard runs before buildProduction, so the stubbed exit throws first.
-    await assert.rejects(() => build({ minify: false, obfuscate: false }), /__process_exit__/);
-    assert.equal(exitCode, 1);
+    // The guard runs before buildProduction and returns false with exitCode = 1.
+    const ok = await build({ minify: false, obfuscate: false });
+    assert.equal(ok, false);
+    assert.equal(process.exitCode, 1);
   } finally {
-    process.exit = realExit;
+    process.exitCode = prevExitCode;
     if (prevInitCwd === undefined) delete process.env.INIT_CWD; else process.env.INIT_CWD = prevInitCwd;
     await cleanupTestProject(dir);
   }

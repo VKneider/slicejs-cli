@@ -37,7 +37,7 @@ function makeGenerator() {
 async function generateWith(componentSource, extraFiles = {}) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-diag-'));
   try {
-    await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir');
+    await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
     const dir = path.join(tmp, 'src', 'Components', 'Visual', 'Widget');
     await fs.ensureDir(dir);
     await fs.writeFile(path.join(dir, 'Widget.js'), componentSource);
