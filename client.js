@@ -115,7 +115,7 @@ async function runWithVersionCheck(commandFunction, ...args) {
     }
 
     const result = await commandFunction(...args);
-    if (result === false) {
+    if (result === false && !process.exitCode) {
       process.exitCode = 1;
     }
 

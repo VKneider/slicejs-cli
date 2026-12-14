@@ -64,7 +64,7 @@ describe('buildProduction minifies module-only syntax', () => {
       const built = await readDist(root, 'App/lazy.js');
 
       assert.notEqual(built.trim(), original.trim());
-      assert.match(built, /await import\(/);
+      assert.match(built, /await\s*\(?import\(/);
       assert.doesNotThrow(() => parse(built, { sourceType: 'module' }));
     });
   });

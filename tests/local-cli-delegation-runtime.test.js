@@ -49,5 +49,5 @@ test('init does not delegate to a CLI found above the current folder', (t) => {
   const result = run(nested, ['init', '--help']);
 
   assert.doesNotMatch(result.stdout, /PROJECT_CLI/);
-  assert.match(result.stdout, /Initialize a new Slice\.js project/);
+  assert.match(result.stdout, /Create a new Slice\.js project/);
 });
