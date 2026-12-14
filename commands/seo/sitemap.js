@@ -7,6 +7,7 @@
 
 import path from 'node:path';
 import Print from '../Print.js';
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 import {
   MANIFEST_FILE,
   ROBOTS_FILE,
@@ -76,14 +77,84 @@ const STATUS_LABEL = {
 };
 
 export default async function sitemapCommand(options = {}, projectRoot) {
+  const asJson = Boolean(options?.json);
   try {
     const result = await generateSeoFiles({ projectRoot, ...options });
+    const findings = [
+      ...result.warnings.map((message) => ({
+        severity: 'warning',
+        code: 'seo.sitemap-warning',
+        file: MANIFEST_FILE,
+        line: null,
+        component: 'SEO',
+        prop: null,
+        message,
+        fix: `Review ${MANIFEST_FILE} and re-run "slice seo check".`
+      })),
+      ...result.errors.map((message) => ({
+        severity: 'error',
+        code: 'seo.sitemap-error',
+        file: MANIFEST_FILE,
+        line: null,
+        component: 'SEO',
+        prop: null,
+        message,
+        fix: `Fix ${MANIFEST_FILE} and re-run "slice seo sitemap --yes".`
+      }))
+    ];
+
+    const filesData = result.files.map((entry) => ({
+      file: path.relative(projectRoot, entry.file).replace(/\\/g, '/'),
+      status: entry.status
+    }));
+
+    for (const entry of filesData) {
+      if (entry.status === 'needs-confirmation') {
+        findings.push({
+          severity: 'error',
+          code: 'seo.sitemap-needs-confirmation',
+          file: entry.file,
+          line: null,
+          component: 'SEO',
+          prop: null,
+          message: `${entry.file}: ${STATUS_LABEL[entry.status]}`,
+          fix: 'Re-run non-interactively with "slice seo sitemap --yes".'
+        });
+      } else if (entry.status === 'skipped') {
+        findings.push({
+          severity: 'error',
+          code: 'seo.sitemap-skipped',
+          file: entry.file,
+          line: null,
+          component: 'SEO',
+          prop: null,
+          message: `${entry.file}: ${STATUS_LABEL[entry.status]}`,
+          fix: 'Re-run with "slice seo sitemap --yes" to overwrite.'
+        });
+      }
+    }
+
+    const ok = findings.every((f) => f.severity !== 'error');
+    if (asJson) {
+      reportCommandGate({
+        ok,
+        command: 'slice seo sitemap',
+        findings,
+        data: { files: filesData },
+        json: true
+      });
+      return ok;
+    }
 
     for (const warning of result.warnings) Print.warning(warning);
     if (result.errors.length) {
-      for (const error of result.errors) Print.error(error);
-      process.exitCode = 1;
-      return;
+      reportCommandGate({
+        ok: false,
+        command: 'slice seo sitemap',
+        findings: findings.filter((f) => f.severity === 'error'),
+        json: false
+      });
+      return false;
     }
 
     for (const entry of result.files) {
@@ -102,8 +173,15 @@ export default async function sitemapCommand(options = {}, projectRoot) {
       Print.info('Nothing written. Re-run with --yes to overwrite.');
       process.exitCode = 1;
     }
+    return ok;
   } catch (error) {
-    Print.error(`slice seo sitemap failed: ${error.message}`);
-    process.exitCode = 1;
+    return reportAgenticError({
+      command: 'slice seo sitemap',
+      code: 'seo.sitemap-failed',
+      file: MANIFEST_FILE,
+      message: `slice seo sitemap failed: ${error.message}`,
+      fix: 'Check seo.json and re-run "slice seo sitemap --yes".',
+      json: asJson
+    });
   }
 }

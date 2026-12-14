@@ -2,23 +2,35 @@ import fs from 'fs-extra';
 import path from 'path';
 import Validations from '../Validations.js';
 import Print from '../Print.js';
-import { fileURLToPath } from 'url';
-import { getSrcPath } from '../utils/PathHelper.js';
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { getSrcPath, getProjectRoot } from '../utils/PathHelper.js';
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 
-function deleteComponent(componentName, category) {
+function deleteComponent(componentName, category, options = {}) {
+    const asJson = Boolean(options?.json);
+    const silent = asJson || Boolean(options?.silent);
+    const projectRoot = getProjectRoot(import.meta.url);
+
     // Validation: Component name is required
     if (!componentName) {
-        Print.error('Component name is required to delete');
-        Print.commandExample("Delete a component", "slice component delete");
-        return false;
+        return reportAgenticError({
+            command: 'slice component delete',
+            code: 'component.name-required',
+            message: 'Component name is required to delete.',
+            fix: 'Re-run with: slice component delete <ComponentName> -c <Category> -y',
+            json: asJson
+        });
     }
 
     // Validation: Valid component name
     if (!Validations.isValidComponentName(componentName)) {
-        Print.error(`Invalid component name: '${componentName}'`);
-        Print.info('Component name must start with a letter and contain only alphanumeric characters');
-        return false;
+        return reportAgenticError({
+            command: 'slice component delete',
+            code: 'component.invalid-name',
+            component: componentName,
+            message: `Invalid component name "${componentName}". Names must start with a letter and contain only alphanumeric characters.`,
+            fix: 'Run "slice component list --json" to inspect valid component names.',
+            json: asJson
+        });
     }
 
     // Components follow a PascalCase convention: normalize the initial so the
@@ -29,52 +41,96 @@ function deleteComponent(componentName, category) {
     let flagCategory = Validations.isValidCategory(category);
 
     if (!flagCategory.isValid) {
-        Print.error(`Invalid category: '${category}'`);
-        const availableCategories = Object.keys(Validations.getCategories()).join(', ');
-        Print.info(`Available categories: ${availableCategories}`);
-        return false;
+        const categories = Validations.getCategories();
+        const availableCategories = categories ? Object.keys(categories).join(', ') : '(none configured)';
+        return reportAgenticError({
+            command: 'slice component delete',
+            code: 'component.invalid-category',
+            component: componentName,
+            message: `Invalid category "${category}". Available categories: ${availableCategories}.`,
+            fix: 'Run "slice component list --json" to verify the component category.',
+            json: asJson
+        });
     }
     category = flagCategory.category;
-    
+
     const categoryPath = Validations.getCategoryPath(category);
     const categoryPathClean = categoryPath ? categoryPath.replace(/^[/\\]+/, '') : '';
     const componentDir = getSrcPath(import.meta.url, categoryPathClean, componentName);
+    const relComponentDir = path.relative(projectRoot, componentDir).replace(/\\/g, '/');
 
     // Check if component directory exists
     if (!fs.existsSync(componentDir)) {
-        Print.error(`Component '${componentName}' does not exist in category '${category}'`);
-        Print.info('Make sure you selected the correct category');
-        Print.commandExample("List components", "slice component list");
-        return false;
+        return reportAgenticError({
+            command: 'slice component delete',
+            code: 'component.not-found',
+            component: componentName,
+            file: relComponentDir,
+            message: `Component "${componentName}" does not exist in category "${category}".`,
+            fix: 'Run "slice component list --json" to check installed components and categories.',
+            json: asJson
+        });
     }
 
     // Verify it's a directory
     try {
         const stats = fs.statSync(componentDir);
         if (!stats.isDirectory()) {
-            Print.error(`'${componentName}' is not a valid component directory`);
-            Print.info('Components must be stored in directories');
-            return false;
+            return reportAgenticError({
+                command: 'slice component delete',
+                code: 'component.not-directory',
+                component: componentName,
+                file: relComponentDir,
+                message: `"${relComponentDir}" is not a valid component directory.`,
+                fix: 'Verify the path and remove the file manually if needed.',
+                json: asJson
+            });
         }
     } catch (error) {
-        Print.error(`Failed to access component directory: '${componentDir}'`);
-        Print.info(`Error details: ${error.message}`);
-        return false;
+        return reportAgenticError({
+            command: 'slice component delete',
+            code: 'component.access-failed',
+            component: componentName,
+            file: relComponentDir,
+            message: `Failed to access component directory "${relComponentDir}": ${error.message}`,
+            fix: 'Check filesystem permissions and re-run "slice component delete".',
+            json: asJson
+        });
     }
 
     // Try to delete the component directory and its contents
     try {
         const files = fs.readdirSync(componentDir);
-        Print.info(`Deleting ${files.length} file(s) from component directory...`);
-        
+        if (!silent) Print.info(`Deleting ${files.length} file(s) from component directory...`);
+
         fs.removeSync(componentDir);
+
+        if (asJson) {
+            reportCommandGate({
+                ok: true,
+                command: 'slice component delete',
+                findings: [],
+                data: {
+                    name: componentName,
+                    category,
+                    directory: relComponentDir,
+                    deletedFilesCount: files.length
+                },
+                nextSteps: ['Run "slice doctor" to ensure no routes or slice.build() calls still reference the deleted component.'],
+                json: true
+            });
+        }
         return true;
     } catch (error) {
-        Print.error(`Failed to delete component '${componentName}'`);
-        Print.info(`Error details: ${error.message}`);
-        Print.warning('You may need to delete the component files manually');
-        Print.info(`Component location: ${componentDir}`);
-        return false;
+        return reportAgenticError({
+            command: 'slice component delete',
+            code: 'component.delete-failed',
+            component: componentName,
+            file: relComponentDir,
+            message: `Failed to delete component "${componentName}" at "${relComponentDir}": ${error.message}`,
+            fix: 'Close any process locking files inside that folder and re-run "slice component delete".',
+            json: asJson
+        });
     }
 }
 

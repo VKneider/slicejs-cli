@@ -8,6 +8,8 @@ import Print from "../Print.js";
 import versionChecker from "./VersionChecker.js";
 import { getProjectRoot, getApiPath, getPath } from "../utils/PathHelper.js";
 import { resolvePackageManager, installCommand } from "../utils/PackageManager.js";
+import { isInteractive } from "./tty.js";
+import { failNonInteractive } from "./DiagnosticReporter.js";
 import path from "path";
 import { fileURLToPath } from "url";
 import fs from "fs-extra";
@@ -171,6 +173,14 @@ export class UpdateManager {
         }
 
         // Interactive selection
+        if (!isInteractive()) {
+            failNonInteractive({
+                command: 'slice update',
+                reason: 'Interactive package selection requires a TTY.',
+                fixCommand: 'Pass --cli, --framework, or -y to select packages non-interactively.'
+            });
+            return [];
+        }
         const choices = updateInfo.updates.map(pkg => ({
             name: `${pkg.displayName} (${pkg.current} → ${pkg.latest})`,
             value: pkg.name,
@@ -328,7 +338,7 @@ export class UpdateManager {
 
         const cliInfo = await this.detectCliInstall();
         if (cliInfo.type === 'global' && !packagesToUpdate.includes('slicejs-cli')) {
-            if (!options.yes && !options.cli) {
+            if (!options.yes && !options.cli && isInteractive()) {
                 const { addCli } = await inquirer.prompt([
                     {
                         type: 'confirm',
@@ -357,6 +367,13 @@ export class UpdateManager {
         }
 
         if (!options.yes && !options.cli && !options.framework) {
+            if (!isInteractive()) {
+                return failNonInteractive({
+                    command: 'slice update',
+                    reason: 'Confirming the update plan requires a TTY.',
+                    fixCommand: 'Re-run with -y (or --cli / --framework).'
+                });
+            }
             const { confirm } = await inquirer.prompt([
                 {
                     type: 'confirm',
@@ -438,6 +455,10 @@ export class UpdateManager {
                 return;
             }
             if (!confirmUpdate) {
+                if (!isInteractive()) {
+                    Print.info('Skipping api/index.js update in non-interactive mode (pass --update-api to overwrite).');
+                    return;
+                }
                 const answers = await inquirer.prompt([
                     {
                         type: 'confirm',

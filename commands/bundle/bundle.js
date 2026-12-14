@@ -6,31 +6,37 @@ import BundleGenerator from '../utils/bundling/BundleGenerator.js';
 import Print from '..//Print.js';
 import { getProjectRoot, getSrcPath, getDistPath } from '../utils/PathHelper.js';
 
+import { emitJsonResult, reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
+
 /**
  * Main bundling command
  */
 export default async function bundle(options = {}) {
   const startTime = Date.now();
   const projectRoot = getProjectRoot(import.meta.url);
+  const asJson = Boolean(options.json);
+  const silent = asJson || Boolean(options.silent);
 
   try {
     // Validate that it's a Slice.js project
     await validateProject(projectRoot);
 
-    if (options.analyze) {
-      Print.title('Build analysis');
-      Print.newLine();
-    } else {
-      Print.buildProgress('Generating bundles...');
+    if (!silent) {
+      if (options.analyze) {
+        Print.title('Build analysis');
+        Print.newLine();
+      } else {
+        Print.buildProgress('Generating bundles...');
+      }
     }
 
     // Phase 1: Analysis
-    const analyzer = new DependencyAnalyzer(import.meta.url);
+    const analyzer = new DependencyAnalyzer(import.meta.url, { silent });
     const analysisData = await analyzer.analyze();
     analyzer.reportDynamicBuildWarnings();
 
     // Show report if in verbose mode
-    if (options.verbose || options.analyze) {
+    if (!silent && (options.verbose || options.analyze)) {
       Print.newLine();
       analyzer.generateReport(analysisData.metrics);
       Print.newLine();
@@ -38,8 +44,23 @@ export default async function bundle(options = {}) {
 
     // If only analysis is requested, finish here
     if (options.analyze) {
-      Print.success('Analysis completed');
-      return;
+      if (asJson) {
+        reportCommandGate({
+          ok: true,
+          command: 'slice build --analyze',
+          findings: analyzer.warnings,
+          data: {
+            metrics: analysisData.metrics,
+            components: analysisData.components.length,
+            routes: analysisData.routes.length,
+            dynamicBuildCalls: analyzer.dynamicBuildCalls
+          },
+          json: true
+        });
+      } else if (!silent) {
+        Print.success('Analysis completed');
+      }
+      return { ok: true, analysisData, warnings: analyzer.warnings };
     }
 
     // Phase 2: Bundle generation
@@ -50,7 +71,8 @@ export default async function bundle(options = {}) {
       strictExternal: !!options.strictExternal,
       sourcemap: !!options.sourcemap,
       hashFilenames: !!options.hashFilenames,
-      verbose: !!options.verbose
+      verbose: !!options.verbose && !silent,
+      silent
     });
     const result = await generator.generate();
 
@@ -58,17 +80,53 @@ export default async function bundle(options = {}) {
     await generator.saveBundleConfig(result.config);
 
     // Phase 4: Summary
-    Print.newLine();
-    printSummary(result, startTime, options);
-
-  } catch (error) {
-    Print.error(`Error generating bundles: ${error.message}`);
-    Print.stack(error);
-
-    if (error.code) {
-      Print.verbose(`Error code: ${error.code}`);
+    if (!silent) {
+      Print.newLine();
+      printSummary(result, startTime, options);
     }
 
+    const warnings = [...analyzer.warnings, ...(generator.findings || [])];
+    const summaryData = {
+      strategy: result.config.strategy,
+      totalComponents: result.config.stats.totalComponents,
+      totalRoutes: result.config.stats.totalRoutes,
+      bundlesCount: result.files.length,
+      criticalComponents: result.bundles.critical?.components?.length || 0,
+      criticalBytes: result.bundles.critical?.size || 0,
+      totalBytes: result.config.stats.totalSize,
+      files: result.files
+    };
+
+    if (asJson) {
+      reportCommandGate({
+        ok: true,
+        command: 'slice bundle',
+        findings: warnings,
+        data: summaryData,
+        json: true
+      });
+    }
+
+    return { ok: true, result, summary: summaryData, warnings };
+
+  } catch (error) {
+    if (asJson) {
+      reportAgenticError({
+        command: options.analyze ? 'slice build --analyze' : 'slice bundle',
+        code: 'bundle.failed',
+        message: error.message,
+        fix: 'Fix the bundling error above and re-run "slice doctor && slice build".',
+        json: true
+      });
+      return { ok: false, error, warnings: [] };
+    }
+    if (!silent) {
+      Print.error(`Error generating bundles: ${error.message}`);
+      Print.stack(error);
+      if (error.code) {
+        Print.verbose(`Error code: ${error.code}`);
+      }
+    }
     throw error;
   }
 }
@@ -150,22 +208,48 @@ function printSummary(result, startTime, options = {}) {
 /**
  * Subcommand: Clean bundles
  */
-export async function cleanBundles() {
+export async function cleanBundles(options = {}) {
+  const asJson = Boolean(options?.json);
   const bundlesPath = getDistPath(import.meta.url, 'bundles');
   const legacyPath = getSrcPath(import.meta.url, 'bundles');
+  const findings = [];
 
   try {
-    Print.title('Cleaning bundles');
+    if (!asJson) Print.title('Cleaning bundles');
 
     // Checked before any early return: a project that upgraded and never rebuilt
     // only has the old folder, and that is the case the hint exists for.
-    if (await fs.pathExists(legacyPath)) {
-      Print.info('Found a legacy src/bundles folder. Bundles live in dist/bundles now; remove it when convenient.');
+    const hasLegacy = await fs.pathExists(legacyPath);
+    if (hasLegacy) {
+      if (asJson) {
+        findings.push({
+          severity: 'warning',
+          code: 'bundle.legacy-dir',
+          file: 'src/bundles',
+          line: null,
+          component: null,
+          prop: null,
+          message: 'Found a legacy src/bundles folder. Bundles live in dist/bundles now.',
+          fix: 'Remove src/bundles when convenient.'
+        });
+      } else {
+        Print.info('Found a legacy src/bundles folder. Bundles live in dist/bundles now; remove it when convenient.');
+      }
     }
 
     if (!await fs.pathExists(bundlesPath)) {
+      if (asJson) {
+        reportCommandGate({
+          ok: true,
+          command: 'slice build clean',
+          findings,
+          data: { deleted: [], count: 0, hasLegacy },
+          json: true
+        });
+        return true;
+      }
       Print.warning('No bundles found to clean');
-      return;
+      return true;
     }
 
     const files = await fs.readdir(bundlesPath);
@@ -177,13 +261,25 @@ export async function cleanBundles() {
     );
 
     if (generated.length === 0) {
+      if (asJson) {
+        reportCommandGate({
+          ok: true,
+          command: 'slice build clean',
+          findings,
+          data: { deleted: [], count: 0, hasLegacy },
+          json: true
+        });
+        return true;
+      }
       Print.warning('No bundles found to clean');
-      return;
+      return true;
     }
 
+    const deleted = [];
     for (const file of generated) {
       await fs.remove(path.join(bundlesPath, file));
-      console.log(`   Deleted: bundles/${file}`);
+      deleted.push(`dist/bundles/${file}`);
+      if (!asJson) console.log(`   Deleted: bundles/${file}`);
     }
 
     // Only remove the folder when this command emptied it: dist/bundles may hold
@@ -192,17 +288,36 @@ export async function cleanBundles() {
       await fs.remove(bundlesPath);
     }
 
+    if (asJson) {
+      reportCommandGate({
+        ok: true,
+        command: 'slice build clean',
+        findings,
+        data: { deleted, count: deleted.length, hasLegacy },
+        json: true
+      });
+      return true;
+    }
+
     Print.newLine();
     Print.success(`${generated.length} files deleted`);
+    return true;
 
   } catch (error) {
-    Print.error(`Error cleaning bundles: ${error.message}`);
+    if (asJson) {
+      return reportAgenticError({
+        command: 'slice build clean',
+        code: 'bundle.clean-failed',
+        file: 'dist/bundles',
+        message: `Error cleaning bundles: ${error.message}`,
+        fix: 'Verify write permissions on dist/bundles and re-run "slice build clean".',
+        json: true
+      });
+    }
     Print.stack(error);
     throw error;
   }
 }
-
-import { emitJsonResult, reportAgenticError } from '../utils/DiagnosticReporter.js';
 
 /**
  * Subcommand: Bundle information
@@ -229,6 +344,9 @@ export async function bundleInfo(options = {}) {
       emitJsonResult({
         ok: true,
         command: 'slice build info',
+        summary: { errors: 0, warnings: 0 },
+        findings: [],
+        nextSteps: [],
         data: config
       });
       return true;

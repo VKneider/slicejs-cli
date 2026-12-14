@@ -4,6 +4,7 @@ import { parse } from '@babel/parser';
 import traverse from '@babel/traverse';
 
 import Print from '../Print.js';
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 import { componentTagFromSource, findUnscopedSelectors } from '../utils/cssScope.js';
 import { auditComponentDetails } from '../utils/componentAudit.js';
 import { getConfigPath, getComponentsJsPath, joinRoot } from '../utils/PathHelper.js';
@@ -588,7 +589,7 @@ const normalizePropType = (rawType) => {
   return 'any';
 };
 
-const normalizePropConfig = (rawConfig) => {
+const normalizePropConfig = (rawConfig, { includeDefault = false } = {}) => {
   if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
     return { type: 'any', required: false };
   }
@@ -598,6 +599,10 @@ const normalizePropConfig = (rawConfig) => {
     required: rawConfig.required === true
   };
 
+  if (includeDefault && rawConfig.default !== undefined) {
+    config.default = rawConfig.default;
+  }
+
   if (Array.isArray(rawConfig.allowedValues) && rawConfig.allowedValues.length > 0) {
     config.allowedValues = rawConfig.allowedValues;
   }
@@ -605,25 +610,25 @@ const normalizePropConfig = (rawConfig) => {
   if (rawConfig.schema && typeof rawConfig.schema === 'object' && !Array.isArray(rawConfig.schema)) {
     const schema = {};
     for (const [name, nestedRaw] of Object.entries(rawConfig.schema)) {
-      schema[name] = normalizePropConfig(nestedRaw);
+      schema[name] = normalizePropConfig(nestedRaw, { includeDefault });
     }
     config.schema = schema;
   }
 
   if (rawConfig.items && typeof rawConfig.items === 'object' && !Array.isArray(rawConfig.items)) {
-    config.items = normalizePropConfig(rawConfig.items);
+    config.items = normalizePropConfig(rawConfig.items, { includeDefault });
   }
 
   return config;
 };
 
-const extractStaticPropsFromObjectExpression = (objectExpressionNode, resolver = null) => {
+const extractStaticPropsFromObjectExpression = (objectExpressionNode, resolver = null, options = {}) => {
   const raw = astNodeToValue(objectExpressionNode, resolver);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
 
   const props = {};
   for (const [propName, rawConfig] of Object.entries(raw)) {
-    props[propName] = normalizePropConfig(rawConfig);
+    props[propName] = normalizePropConfig(rawConfig, options);
   }
 
   return Object.keys(props).length > 0 ? props : null;
@@ -668,12 +673,39 @@ const payloadToTs = (payload) => {
   return 'unknown';
 };
 
-const parseModule = (source, filePath) => {
+const emitTypeWarning = ({ warnings, silent, code, file = null, line = null, component = null, prop = null, message, fix = null }) => {
+  if (Array.isArray(warnings)) {
+    warnings.push({
+      severity: 'warning',
+      code,
+      file,
+      line,
+      component,
+      prop,
+      message,
+      fix
+    });
+  }
+  if (!silent) {
+    Print.warning(message);
+  }
+};
+
+const parseModule = (source, filePath, { silent = false, warnings = null, projectRoot = null } = {}) => {
   try {
     return parse(source, { sourceType: 'module', plugins: ['classProperties'] });
   } catch (parseError) {
+    const relFile = filePath && projectRoot ? toPosixRelative(projectRoot, filePath) : (filePath || null);
     const loc = parseError.loc ? ` at line ${parseError.loc.line}, column ${parseError.loc.column}` : '';
-    Print.warning(`Parse error in ${filePath || 'unknown file'}${loc}: ${parseError.message}`);
+    emitTypeWarning({
+      warnings,
+      silent,
+      code: 'types.parse-error',
+      file: relFile,
+      line: parseError.loc?.line ?? null,
+      message: `Parse error in ${relFile || 'unknown file'}${loc}: ${parseError.message}`,
+      fix: `Fix the syntax error in ${relFile || 'the source file'}${parseError.loc?.line ? `:${parseError.loc.line}` : ''} and re-run "slice types generate".`
+    });
     return null;
   }
 };
@@ -766,7 +798,7 @@ const categoryForEventSource = (relFile) => {
   return match ? match[1] : null;
 };
 
-const collectEventRegistry = async ({ projectRoot }) => {
+const collectEventRegistry = async ({ projectRoot, silent = false, warnings = null }) => {
   const srcDir = joinRoot(projectRoot, 'src');
   const files = await collectEventSourceFiles(srcDir);
   const registry = {};
@@ -780,7 +812,7 @@ const collectEventRegistry = async ({ projectRoot }) => {
     }
     if (!source.includes('.events.register(')) continue; // cheap prefilter
 
-    const ast = parseModule(source, file);
+    const ast = parseModule(source, file, { silent, warnings, projectRoot });
     if (!ast) continue;
 
     // Collect local object-literal consts and import bindings up front.
@@ -811,12 +843,13 @@ const collectEventRegistry = async ({ projectRoot }) => {
     traverse.default(ast, {
       CallExpression(pathRef) {
         if (!isEventsRegisterCallee(pathRef.node.callee)) return;
-        pendingCalls.push(pathRef.node.arguments);
+        pendingCalls.push({ args: pathRef.node.arguments, line: pathRef.node.loc?.start?.line ?? null });
       }
     });
 
+    const relFile = toPosixRelative(projectRoot, file);
     // Resolve a catalog arg node to a plain object (inline literal, local const, or import).
-    const resolveCatalogArg = async (arg) => {
+    const resolveCatalogArg = async (arg, line) => {
       if (!arg) return null;
       if (arg.type === 'ObjectExpression') return astNodeToValue(arg);
       if (arg.type === 'Identifier') {
@@ -825,17 +858,41 @@ const collectEventRegistry = async ({ projectRoot }) => {
           const { source: importSource, imported } = imports.get(arg.name);
           const modulePath = await resolveRelativeModule(file, importSource);
           if (modulePath) return resolveExportedObject(modulePath, imported);
-          Print.warning(`Could not resolve event catalog import "${arg.name}" from "${importSource}" in ${file}`);
+          emitTypeWarning({
+            warnings,
+            silent,
+            code: 'types.event-catalog-unresolved',
+            file: relFile,
+            line,
+            message: `Could not resolve event catalog import "${arg.name}" from "${importSource}" in ${relFile}`,
+            fix: `Ensure "${importSource}" resolves to a local module exporting "${imported}".`
+          });
           return null;
         }
-        Print.warning(`slice.events.register(${arg.name}) in ${file}: argument is not a literal/imported object — skipped for typing.`);
+        emitTypeWarning({
+          warnings,
+          silent,
+          code: 'types.event-catalog-dynamic',
+          file: relFile,
+          line,
+          message: `slice.events.register(${arg.name}) in ${relFile}: argument is not a literal/imported object — skipped for typing.`,
+          fix: `Declare "${arg.name}" as a top-level object literal or static import in ${relFile}.`
+        });
         return null;
       }
-      Print.warning(`slice.events.register(...) in ${file}: argument is not an object literal — skipped for typing.`);
+      emitTypeWarning({
+        warnings,
+        silent,
+        code: 'types.event-catalog-dynamic',
+        file: relFile,
+        line,
+        message: `slice.events.register(...) in ${relFile}: argument is not an object literal — skipped for typing.`,
+        fix: `Pass a static object literal or imported const catalog to slice.events.register(...) in ${relFile}.`
+      });
       return null;
     };
 
-    for (const args of pendingCalls) {
+    for (const { args, line } of pendingCalls) {
       let prefix = '';
       let catalogArg = args[0];
       // register('namespace', catalog) — first arg is a string literal.
@@ -844,7 +901,7 @@ const collectEventRegistry = async ({ projectRoot }) => {
         prefix = ns.endsWith(':') ? ns : `${ns}:`;
         catalogArg = args[1];
       }
-      const catalog = await resolveCatalogArg(catalogArg);
+      const catalog = await resolveCatalogArg(catalogArg, line);
       mergeCatalog(registry, catalog, prefix);
     }
   }
@@ -884,7 +941,7 @@ const enclosingClassName = (pathRef) => {
 // Covers direct `slice.events.*`, chained `slice.events.bind(this).*`, local variables
 // (`const ev = slice.events.bind(this)`), and class fields (`this._ev = slice.events.bind(this)`).
 // Returns { events: { name: { emitters:[], listeners:[] } }, dynamic: { emitters:[], listeners:[] } }.
-const collectEventGraph = async ({ projectRoot }) => {
+const collectEventGraph = async ({ projectRoot, silent = false, warnings = null }) => {
   const srcDir = joinRoot(projectRoot, 'src');
   const files = await collectEventSourceFiles(srcDir);
   const events = {};
@@ -911,7 +968,7 @@ const collectEventGraph = async ({ projectRoot }) => {
       continue; // cheap prefilter
     }
 
-    const ast = parseModule(source, file);
+    const ast = parseModule(source, file, { silent, warnings, projectRoot });
     if (!ast) continue;
 
     const relFile = path.relative(projectRoot, file).replace(/\\/g, '/');
@@ -1293,7 +1350,8 @@ export const findComputedPropFields = (source, filePath = null, moduleCache = ne
   return issues;
 };
 
-const extractStaticPropsFromSource = (source, filePath = null, moduleCache = new Map()) => {
+const extractStaticPropsFromSource = (source, filePath = null, moduleCache = new Map(), options = {}) => {
+  const { silent = false, warnings = null, projectRoot = null, includeDefault = false } = options || {};
   let ast;
   try {
     ast = parse(source, {
@@ -1301,9 +1359,18 @@ const extractStaticPropsFromSource = (source, filePath = null, moduleCache = new
       plugins: ['classProperties']
     });
   } catch (parseError) {
-    const sourceDesc = filePath || 'unknown file';
+    const relFile = filePath && projectRoot ? toPosixRelative(projectRoot, filePath) : (filePath || null);
+    const sourceDesc = relFile || 'unknown file';
     const loc = parseError.loc ? ` at line ${parseError.loc.line}, column ${parseError.loc.column}` : '';
-    Print.warning(`Parse error in ${sourceDesc}${loc}: ${parseError.message}`);
+    emitTypeWarning({
+      warnings,
+      silent,
+      code: 'types.parse-error',
+      file: relFile,
+      line: parseError.loc?.line ?? null,
+      message: `Parse error in ${sourceDesc}${loc}: ${parseError.message}`,
+      fix: `Fix the syntax error in ${sourceDesc}${parseError.loc?.line ? `:${parseError.loc.line}` : ''} and re-run "slice types generate".`
+    });
     return null;
   }
 
@@ -1320,7 +1387,7 @@ const extractStaticPropsFromSource = (source, filePath = null, moduleCache = new
 
   if (!staticPropsNode) return null;
   const resolver = createStaticValueResolver(ast, filePath, moduleCache);
-  return extractStaticPropsFromObjectExpression(staticPropsNode, resolver);
+  return extractStaticPropsFromObjectExpression(staticPropsNode, resolver, { includeDefault });
 };
 
 const typeFromProp = (propMeta) => {
@@ -1686,7 +1753,7 @@ const readCategoryPathFromConfig = async (configPath, category) => {
   return categoryEntry.path.replace(/^[/\\]+/, '');
 };
 
-const loadComponentStaticProps = async ({ projectRoot, registryMap }) => {
+const loadComponentStaticProps = async ({ projectRoot, registryMap, silent = false, warnings = null }) => {
   const configPath = getConfigPath(import.meta.url, projectRoot);
   const categoryPathCache = new Map();
   const moduleCache = new Map();
@@ -1712,16 +1779,25 @@ const loadComponentStaticProps = async ({ projectRoot, registryMap }) => {
       continue;
     }
 
+    const relComponentFile = toPosixRelative(projectRoot, componentFile);
     let source;
     try {
       source = await fs.readFile(componentFile, 'utf8');
     } catch (readError) {
-      Print.warning(`Cannot read ${componentFile}: ${readError.message}`);
+      emitTypeWarning({
+        warnings,
+        silent,
+        code: 'types.component-unreadable',
+        file: relComponentFile,
+        component: componentName,
+        message: `Cannot read ${relComponentFile}: ${readError.message}`,
+        fix: `Ensure ${relComponentFile} is readable and re-run "slice types generate".`
+      });
       skippedCount++;
       continue;
     }
 
-    const props = extractStaticPropsFromSource(source, componentFile, moduleCache);
+    const props = extractStaticPropsFromSource(source, componentFile, moduleCache, { silent, warnings, projectRoot });
     if (props) {
       componentPropsMap[componentName] = props;
       processedCount++;
@@ -1733,11 +1809,20 @@ const loadComponentStaticProps = async ({ projectRoot, registryMap }) => {
     // of silently emitting `any`.
     for (const issue of findComputedPropFields(source, componentFile, moduleCache)) {
       const field = issue.field === 'metadata' ? 'definition' : issue.field;
-      Print.warning(`${componentName}.${issue.prop}: ${field} is computed dynamically and cannot be resolved statically — the generated type falls back to any`);
+      emitTypeWarning({
+        warnings,
+        silent,
+        code: 'prop.computed-metadata',
+        file: relComponentFile,
+        component: componentName,
+        prop: issue.prop,
+        message: `${componentName}.${issue.prop}: ${field} is computed dynamically and cannot be resolved statically — the generated type falls back to any`,
+        fix: `Define ${field} on \`static props.${issue.prop}\` in ${relComponentFile} as a static literal or top-level const.`
+      });
     }
   }
 
-  if (skippedCount > 0) {
+  if (skippedCount > 0 && !silent) {
     Print.info(`Skipped ${skippedCount} component(s) with missing or unreadable files`);
   }
 
@@ -2117,7 +2202,8 @@ declare module '*/Slice/Slice.js' {
 }
 `;
 
-const generateTypesFile = async ({ projectRoot, outputPath }) => {
+const generateTypesFile = async ({ projectRoot, outputPath, silent = false, warnings = null }) => {
+  const collectedWarnings = Array.isArray(warnings) ? warnings : [];
   const registryPath = getComponentsJsPath(import.meta.url, projectRoot);
   let registryContent;
   try {
@@ -2127,8 +2213,17 @@ const generateTypesFile = async ({ projectRoot, outputPath }) => {
   }
   const registryMap = parseComponentsRegistry(registryContent, registryPath);
 
-  const componentPropsMap = await loadComponentStaticProps({ projectRoot, registryMap });
-  const eventRegistry = await collectEventRegistry({ projectRoot });
+  const componentPropsMap = await loadComponentStaticProps({
+    projectRoot,
+    registryMap,
+    silent,
+    warnings: collectedWarnings
+  });
+  const eventRegistry = await collectEventRegistry({
+    projectRoot,
+    silent,
+    warnings: collectedWarnings
+  });
 
   const declaration = generateDeclarationContent(componentPropsMap, eventRegistry);
   await fs.ensureDir(path.dirname(outputPath));
@@ -2141,7 +2236,11 @@ const generateTypesFile = async ({ projectRoot, outputPath }) => {
   await fs.writeFile(runtimeShimPath, RUNTIME_MODULE_SHIM, 'utf8');
 
   // Static pub/sub graph manifest (documentation): emitters/listeners by call site.
-  const eventGraph = await collectEventGraph({ projectRoot });
+  const eventGraph = await collectEventGraph({
+    projectRoot,
+    silent,
+    warnings: collectedWarnings
+  });
   const manifest = buildEventManifest(eventRegistry, eventGraph);
   const manifestPath = path.join(path.dirname(outputPath), 'slice-events.generated.js');
   await fs.writeFile(manifestPath, generateEventManifestContent(manifest), 'utf8');
@@ -2157,7 +2256,8 @@ const generateTypesFile = async ({ projectRoot, outputPath }) => {
     runtimeShimPath,
     componentsProcessed: Object.keys(componentPropsMap).length,
     eventsProcessed: Object.keys(eventRegistry).length,
-    graphSites: siteCount
+    graphSites: siteCount,
+    warnings: collectedWarnings
   };
 };
 
@@ -2292,35 +2392,106 @@ const ensureEditorConfigForTypes = async ({ projectRoot, outputPath }) => {
   }
 };
 
-const runGenerateTypes = async ({ projectRoot, outputPath }) => {
-  const result = await generateTypesFile({ projectRoot, outputPath });
+const runGenerateTypes = async ({ projectRoot, outputPath, json = false, silent = false }) => {
+  const asJson = Boolean(json);
+  const quiet = asJson || Boolean(silent);
+  const warnings = [];
+  let result;
+  try {
+    result = await generateTypesFile({ projectRoot, outputPath, silent: quiet, warnings });
+  } catch (error) {
+    if (asJson) {
+      reportAgenticError({
+        command: 'slice types generate',
+        code: 'types.generate-failed',
+        file: 'src/Components/components.js',
+        message: error?.message || String(error),
+        fix: 'Ensure src/Components/components.js and src/sliceConfig.json exist (run "slice component list"), then re-run "slice types generate".',
+        json: true
+      });
+      return false;
+    }
+    throw error;
+  }
+
   const editorConfig = await ensureEditorConfigForTypes({ projectRoot, outputPath });
   const publicVendorSuppression = await ensureNoCheckInPublicVendorFiles(projectRoot);
-  Print.success(`Generated TypeScript declarations at ${result.outputPath}`);
-  Print.info(`Components with static props: ${result.componentsProcessed}`);
-  if (typeof result.eventsProcessed === 'number') {
-    Print.info(`Registered events typed: ${result.eventsProcessed}`);
-  }
-  if (result.manifestPath) {
-    Print.info(`Event graph manifest: ${toPosixRelative(projectRoot, result.manifestPath)} (${result.graphSites} call site(s))`);
-  }
-  if (editorConfig.mode === 'created_jsconfig') {
-    Print.info(`Created jsconfig.json and included declaration glob for editor IntelliSense.`);
-  } else if (editorConfig.mode === 'updated_jsconfig') {
-    Print.info(`Updated jsconfig.json include list for declaration IntelliSense.`);
-  } else if (editorConfig.mode === 'jsconfig_already_has_include') {
-    Print.info(`jsconfig.json already includes declaration glob. Editor IntelliSense should pick generated types.`);
-  } else if (editorConfig.mode === 'tsconfig_exists') {
-    Print.info(`tsconfig.json detected. Types declaration is generated; ensure include covers ${toPosixRelative(projectRoot, outputPath)}.`);
-  } else if (editorConfig.mode === 'reset_jsconfig') {
+
+  if (editorConfig.mode === 'reset_jsconfig') {
     const why = editorConfig.reason === 'invalid_json' ? 'contained invalid JSON' : 'could not be read';
-    Print.warning(`jsconfig.json ${why}; wrote the default options so editor IntelliSense keeps working.`);
-    Print.info(`Review ${editorConfig.filePath} if you had custom settings there.`);
+    warnings.push({
+      severity: 'warning',
+      code: 'types.jsconfig-reset',
+      file: 'jsconfig.json',
+      line: null,
+      component: null,
+      prop: null,
+      message: `jsconfig.json ${why}; wrote the default options so editor IntelliSense keeps working.`,
+      fix: 'Review jsconfig.json if you had custom settings there.'
+    });
   } else if (editorConfig.mode === 'editor_config_error') {
-    Print.warning(`Unexpected editor config setup error: ${editorConfig.errorMessage}`);
+    warnings.push({
+      severity: 'warning',
+      code: 'types.editor-config-error',
+      file: 'jsconfig.json',
+      line: null,
+      component: null,
+      prop: null,
+      message: `Unexpected editor config setup error: ${editorConfig.errorMessage}`,
+      fix: 'Check file permissions on jsconfig.json and re-run "slice types generate".'
+    });
   }
-  if (publicVendorSuppression.updatedFiles > 0) {
-    Print.info(`Added // @ts-nocheck to ${publicVendorSuppression.updatedFiles} vendor JS files under src/public/.`);
+
+  if (asJson) {
+    reportCommandGate({
+      ok: true,
+      command: 'slice types generate',
+      findings: warnings,
+      data: {
+        outputPath: toPosixRelative(projectRoot, result.outputPath),
+        runtimeShimPath: toPosixRelative(projectRoot, result.runtimeShimPath),
+        manifestPath: result.manifestPath ? toPosixRelative(projectRoot, result.manifestPath) : null,
+        componentsProcessed: result.componentsProcessed,
+        eventsProcessed: result.eventsProcessed,
+        graphSites: result.graphSites,
+        editorConfig: {
+          mode: editorConfig.mode,
+          includeAdded: Boolean(editorConfig.includeAdded)
+        },
+        publicVendorUpdated: publicVendorSuppression.updatedFiles
+      },
+      json: true
+    });
+    return result;
+  }
+
+  if (!quiet) {
+    Print.success(`Generated TypeScript declarations at ${result.outputPath}`);
+    Print.info(`Components with static props: ${result.componentsProcessed}`);
+    if (typeof result.eventsProcessed === 'number') {
+      Print.info(`Registered events typed: ${result.eventsProcessed}`);
+    }
+    if (result.manifestPath) {
+      Print.info(`Event graph manifest: ${toPosixRelative(projectRoot, result.manifestPath)} (${result.graphSites} call site(s))`);
+    }
+    if (editorConfig.mode === 'created_jsconfig') {
+      Print.info(`Created jsconfig.json and included declaration glob for editor IntelliSense.`);
+    } else if (editorConfig.mode === 'updated_jsconfig') {
+      Print.info(`Updated jsconfig.json include list for declaration IntelliSense.`);
+    } else if (editorConfig.mode === 'jsconfig_already_has_include') {
+      Print.info(`jsconfig.json already includes declaration glob. Editor IntelliSense should pick generated types.`);
+    } else if (editorConfig.mode === 'tsconfig_exists') {
+      Print.info(`tsconfig.json detected. Types declaration is generated; ensure include covers ${toPosixRelative(projectRoot, outputPath)}.`);
+    } else if (editorConfig.mode === 'reset_jsconfig') {
+      const why = editorConfig.reason === 'invalid_json' ? 'contained invalid JSON' : 'could not be read';
+      Print.warning(`jsconfig.json ${why}; wrote the default options so editor IntelliSense keeps working.`);
+      Print.info(`Review ${editorConfig.filePath} if you had custom settings there.`);
+    } else if (editorConfig.mode === 'editor_config_error') {
+      Print.warning(`Unexpected editor config setup error: ${editorConfig.errorMessage}`);
+    }
+    if (publicVendorSuppression.updatedFiles > 0) {
+      Print.info(`Added // @ts-nocheck to ${publicVendorSuppression.updatedFiles} vendor JS files under src/public/.`);
+    }
   }
   return result;
 };

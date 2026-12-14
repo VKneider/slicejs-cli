@@ -27,9 +27,18 @@ export function findUnscopedSelectors(css, tag) {
   const clean = source.replace(/\/\*[\s\S]*?\*\//g, '');
   const unscoped = [];
 
+  const escapedTag = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tagBoundaryRe = new RegExp(`(^|[\\s>+~])${escapedTag}(?=$|[\\s.:#\\[>+~])`);
+
   const isScoped = (selector) => {
-    const first = selector.split(',')[0].trim();
-    return first.startsWith(tag) || first.startsWith(':host');
+    const parts = selector.split(',').map((part) => part.trim()).filter(Boolean);
+    if (parts.length === 0) return true;
+    return parts.every((part) => {
+      if (part.startsWith(':host')) return true;
+      // Either directly starts with the component tag (`slice-foo ...`) or
+      // scopes the tag under a root/theme selector (`html[data-slice-theme=...] slice-foo ...`).
+      return tagBoundaryRe.test(part);
+    });
   };
 
   const walk = (text) => {

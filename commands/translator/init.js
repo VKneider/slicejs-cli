@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Print from '../Print.js';
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 
 /**
  * @returns {{ errors: string[], files: Array<{file: string, status: string}>, configFile: string }}
@@ -90,6 +91,7 @@ export function initTranslatorFiles(options = {}) {
 }
 
 export default async function initCommand(options = {}, projectRoot) {
+  const asJson = Boolean(options?.json);
   try {
     const locales = String(options.locales || options.locale || 'en')
       .split(',')
@@ -104,9 +106,45 @@ export default async function initCommand(options = {}, projectRoot) {
     });
 
     if (result.errors.length) {
-      for (const error of result.errors) Print.error(error);
-      process.exitCode = 1;
-      return;
+      const findings = result.errors.map((message) => ({
+        severity: 'error',
+        code: 'translator.init-error',
+        file: 'src/sliceConfig.json',
+        line: null,
+        component: 'Translator',
+        prop: null,
+        message,
+        fix: 'Ensure src/sliceConfig.json exists and contains valid JSON, then re-run "slice translator init".'
+      }));
+      reportCommandGate({
+        ok: false,
+        command: 'slice translator init',
+        findings,
+        json: asJson
+      });
+      return false;
+    }
+
+    const filesData = result.files.map((entry) => ({
+      file: path.relative(projectRoot, entry.file).replace(/\\/g, '/'),
+      status: entry.status
+    }));
+
+    if (asJson) {
+      reportCommandGate({
+        ok: true,
+        command: 'slice translator init',
+        findings: [],
+        data: {
+          configFile: path.relative(projectRoot, result.configFile).replace(/\\/g, '/'),
+          locales,
+          files: filesData,
+          dryRun: options.dryRun === true
+        },
+        nextSteps: ['Run "slice translator check --json" to verify translation keys across locales.'],
+        json: true
+      });
+      return true;
     }
 
     for (const entry of result.files) {
@@ -118,8 +156,15 @@ export default async function initCommand(options = {}, projectRoot) {
 
     Print.info('Dictionaries live in that folder; templates use data-t="key" and code uses slice.t("key").');
     Print.info('Next: `slice translator check`.');
+    return true;
   } catch (error) {
-    Print.error(`slice translator init failed: ${error.message}`);
-    process.exitCode = 1;
+    return reportAgenticError({
+      command: 'slice translator init',
+      code: 'translator.init-failed',
+      file: 'src/sliceConfig.json',
+      message: `slice translator init failed: ${error.message}`,
+      fix: 'Check src/sliceConfig.json and filesystem permissions, then re-run "slice translator init".',
+      json: asJson
+    });
   }
 }

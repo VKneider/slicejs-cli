@@ -15,7 +15,7 @@ import { checkExport } from './checkExport.js';
 import { listFiles, writePage } from './files.js';
 import { writeClientRedirects, writeClientSpa404 } from './clientRedirects.js';
 import { detectHost, getHost } from './hosts/index.js';
-import { emitJsonResult, reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 
 function spaLabel(preset, spa) {
   if (!spa) return 'no (unknown routes -> 404.html)';
@@ -89,23 +89,53 @@ export default async function exportStatic(options = {}) {
 
     const outDir = await resolveSafeOutDir(projectRoot, options.out);
     const preset = getHost(options.host);
+    const exportWarnings = [];
+    const addWarning = (code, message, file = null, fix = null) => {
+      exportWarnings.push({
+        severity: 'warning',
+        code,
+        file,
+        line: null,
+        component: 'Export',
+        prop: null,
+        message,
+        fix
+      });
+      if (!asJson) Print.warning(message);
+    };
 
     if (options.sourcemap) {
-      Print.warning('--sourcemap builds maps that the export filters out; they will not be published.');
+      addWarning('export.sourcemap-filtered', '--sourcemap builds maps that the export filters out; they will not be published.');
     }
     if (options.minify === false) {
-      Print.warning('--no-minify ships readable bundles; use it only for debugging.');
+      addWarning('export.unminified', '--no-minify ships readable bundles; use it only for debugging.');
     }
 
     if (!options.fromDist) {
+      let buildReport = null;
       const built = await build({
         minify: options.minify,
         obfuscate: options.obfuscate,
         sourcemap: options.sourcemap,
         hashFilenames: options.hashFilenames,
-        compress: options.compress
+        compress: options.compress,
+        silent: asJson,
+        onResult: (details) => { buildReport = details; }
       });
-      if (built === false) return false;
+      if (built === false) {
+        if (asJson) {
+          reportCommandGate({
+            ok: false,
+            command: dryRun ? 'slice export --dry-run' : 'slice export',
+            findings: [...exportWarnings, ...(buildReport?.findings || [])],
+            json: true
+          });
+        }
+        return false;
+      }
+      if (Array.isArray(buildReport?.findings)) {
+        exportWarnings.push(...buildReport.findings);
+      }
     }
 
     if (!await fs.pathExists(distDir)) {
@@ -125,23 +155,29 @@ export default async function exportStatic(options = {}) {
       );
     }
     if (fs.existsSync(path.join(distDir, 'public', '404.html'))) {
-      Print.warning('dist/public/404.html will be replaced by the generated 404.html.');
+      addWarning(
+        'export.404-replaced',
+        'dist/public/404.html will be replaced by the generated 404.html.',
+        'dist/public/404.html'
+      );
     }
 
     const prerender = await buildPrerender(projectRoot, distDir, options);
 
     if (dryRun) {
       if (asJson) {
-        emitJsonResult({
+        reportCommandGate({
           ok: true,
           command: 'slice export --dry-run',
+          findings: exportWarnings,
           data: {
             outDir: path.relative(projectRoot, outDir).replace(/\\/g, '/'),
             distDir: path.relative(projectRoot, distDir).replace(/\\/g, '/'),
             host: preset.id,
             prerenderedRoutes: prerender ? prerender.pages.size : 0,
             localeRedirects: prerender ? prerender.seo.redirects.length : 0
-          }
+          },
+          json: true
         });
         return true;
       }
@@ -227,9 +263,51 @@ export default async function exportStatic(options = {}) {
 
     const files = await listFiles(outDir);
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    const relOut = path.relative(projectRoot, outDir).replace(/\\/g, '/') || '.';
+
+    if (prerender?.patternsSkipped) {
+      addWarning(
+        'export.dynamic-routes-skipped',
+        `${prerender.patternsSkipped} dynamic route(s) not prerendered; add sitemap.paths or pass --spa.`
+      );
+    } else if (!prerender && options.prerender === false) {
+      addWarning('export.prerender-disabled', 'Prerender disabled; using the SPA shell (soft 404).');
+    } else if (!prerender) {
+      addWarning('export.no-seo-manifest', 'No seo.json found; using the SPA shell (soft 404).');
+    }
+    if (componentsState === 'kept') {
+      addWarning('export.components-kept', 'Components: kept; component source is fetchable.');
+    }
+    for (const skipped of clientRedirects.skipped) {
+      addWarning('export.redirect-skipped', `Redirect path already has a page; kept the page: ${skipped}`);
+    }
+
+    if (asJson) {
+      reportCommandGate({
+        ok: true,
+        command: 'slice export',
+        findings: exportWarnings,
+        data: {
+          outDir: relOut,
+          host: preset.id,
+          filesCount: files.length,
+          totalBytes,
+          pagesWritten,
+          redirects: redirects.length,
+          clientRedirectsWritten: clientRedirects.written,
+          envKeys,
+          hostFiles,
+          spaFallback: spaLabel(preset, spa),
+          componentsState
+        },
+        nextSteps: [`Verify the exported bundle with "slice export --check --out ${relOut}".`],
+        json: true
+      });
+      return true;
+    }
 
     Print.title('Static export');
-    Print.success(`Exported to ${path.relative(projectRoot, outDir) || '.'}`);
+    Print.success(`Exported to ${relOut}`);
     Print.info(`${files.length} files, ${(totalBytes / 1024 / 1024).toFixed(2)} MB`);
 
     if (prerender) {
@@ -241,13 +319,6 @@ export default async function exportStatic(options = {}) {
         Print.info(`404.html${notFoundPage && !clientSpa ? ' (noindex)' : ''}`);
       }
       if (redirects.length) Print.info(`${redirects.length} locale redirect(s)`);
-      if (prerender.patternsSkipped) {
-        Print.warning(`${prerender.patternsSkipped} dynamic route(s) not prerendered; add sitemap.paths or pass --spa.`);
-      }
-    } else if (options.prerender === false) {
-      Print.warning('Prerender disabled; using the SPA shell (soft 404).');
-    } else {
-      Print.warning('No seo.json found; using the SPA shell (soft 404).');
     }
 
     Print.info(`Public env: ${envKeys} key(s) (JSON + ESM)`);
@@ -255,8 +326,6 @@ export default async function exportStatic(options = {}) {
     Print.info(`SPA fallback: ${spaLabel(preset, spa)}`);
     if (componentsState === 'pruned') {
       Print.info('Components: pruned (source not shipped)');
-    } else if (componentsState === 'kept') {
-      Print.warning('Components: kept; component source is fetchable.');
     }
     if (skippedEntries.length > 0 && process.env.SLICE_DEBUG) {
       Print.verbose(`Skipped from dist: ${skippedEntries.join(', ')}`);
@@ -264,18 +333,21 @@ export default async function exportStatic(options = {}) {
     if (clientRedirects.written) {
       Print.info(`${clientRedirects.written} client redirect page(s)`);
     }
-    for (const skipped of clientRedirects.skipped) {
-      Print.warning(`Redirect path already has a page; kept the page: ${skipped}`);
-    }
 
     Print.newLine();
     Print.subtitle('Next step');
-    Print.commandExample('Serve the export locally', `npx serve ${path.relative(projectRoot, outDir) || '.'}`);
+    Print.commandExample('Serve the export locally', `npx serve ${relOut}`);
     Print.info('Use "npx serve -s" only to test the SPA fallback: it hides the real 404.html.');
     return true;
   } catch (error) {
-    Print.error(`Static export failed: ${error.message}`);
     Print.stack(error);
-    return false;
+    return reportAgenticError({
+      command: checkOnly ? 'slice export --check' : dryRun ? 'slice export --dry-run' : 'slice export',
+      code: 'export.failed',
+      message: `Static export failed: ${error.message}`,
+      fix: 'Fix the issue above and re-run "slice export".',
+      json: asJson,
+      setExitCode: false
+    });
   }
 }

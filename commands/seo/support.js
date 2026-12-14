@@ -7,6 +7,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getProjectRoot } from '../utils/PathHelper.js';
+import { isInteractive } from '../utils/tty.js';
 
 export const MANIFEST_FILE = 'seo.json';
 export const SITEMAP_FILE = path.join('src', 'public', 'sitemap.xml');
@@ -126,8 +127,6 @@ export async function promptYesNo(question, { defaultValue = false } = {}) {
     rl.close();
   }
 }
-
-const isInteractive = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 /**
  * Write `content` to `file` unless that would clobber a different file without

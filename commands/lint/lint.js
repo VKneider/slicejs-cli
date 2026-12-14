@@ -26,11 +26,13 @@ export function resolveEslint(projectRoot) {
 /** Refresh declarations unless the caller opted out with `--no-types`. */
 export async function runTypeRefresh(projectRoot, options = {}) {
   if (options.types === false) return null;
-  return refreshGeneratedTypes(projectRoot);
+  return refreshGeneratedTypes(projectRoot, undefined, { silent: Boolean(options.json || options.silent) });
 }
 
 export default async function lintCommand(options = {}, projectRoot) {
   const asJson = Boolean(options?.json);
+  const preFindings = [];
+  let typeRefreshFailed = false;
 
   // One command verifies the project: refresh the declarations the editor reads
   // before running ESLint, so they can never go stale. --no-types opts out.
@@ -38,7 +40,21 @@ export default async function lintCommand(options = {}, projectRoot) {
     try {
       const types = await runTypeRefresh(projectRoot, options);
       if (types && !asJson) reportTypesRefresh(types, projectRoot);
+      if (asJson && Array.isArray(types?.warnings)) {
+        preFindings.push(...types.warnings);
+      }
     } catch (error) {
+      typeRefreshFailed = true;
+      preFindings.push({
+        severity: 'error',
+        code: 'lint.types-refresh-failed',
+        file: 'src/slice-build.generated.d.ts',
+        line: null,
+        component: null,
+        prop: null,
+        message: `Could not refresh the generated types: ${error.message}`,
+        fix: 'Run "slice types generate --json" to inspect and fix the declaration error.'
+      });
       if (!asJson) {
         Print.error(`Could not refresh the generated types: ${error.message}`);
       }
@@ -97,7 +113,7 @@ export default async function lintCommand(options = {}, projectRoot) {
         json: true
       });
     }
-    const findings = [];
+    const findings = [...preFindings];
     for (const fileResult of parsed) {
       const rel = path.relative(projectRoot, fileResult.filePath || '').replace(/\\/g, '/');
       for (const m of fileResult.messages || []) {
@@ -115,7 +131,7 @@ export default async function lintCommand(options = {}, projectRoot) {
     }
     const errors = findings.filter((f) => f.severity === 'error');
     const warnings = findings.filter((f) => f.severity !== 'error');
-    const ok = result.status === 0 && errors.length === 0;
+    const ok = !typeRefreshFailed && result.status === 0 && errors.length === 0;
     emitJsonResult({
       ok,
       command: 'slice lint',
@@ -127,7 +143,7 @@ export default async function lintCommand(options = {}, projectRoot) {
     return ok;
   }
 
-  if (result.status !== 0) {
+  if (typeRefreshFailed || result.status !== 0) {
     process.exitCode = result.status || 1;
     return false;
   }

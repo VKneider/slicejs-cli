@@ -1,6 +1,7 @@
 // commands/export/prerender.js
 import fs from 'fs-extra';
 import path from 'path';
+import { resolvePackageManager, installCommand } from '../utils/PackageManager.js';
 
 export const PARAM_ROUTE = /\$\{[^}]+\}/;
 
@@ -9,7 +10,9 @@ export const PARAM_ROUTE = /\$\{[^}]+\}/;
  * pages/notFound/redirects and expandPatternPaths. Import lazily so a CLI
  * installed with an older framework still runs every other command.
  */
-async function loadExportFramework() {
+async function loadExportFramework(projectRoot) {
+  const pm = resolvePackageManager(projectRoot).name;
+  const upgradeCmd = installCommand(pm, 'slicejs-web-framework@latest');
   let serverModule;
   let seoModule;
   try {
@@ -17,7 +20,7 @@ async function loadExportFramework() {
     seoModule = await import('slicejs-web-framework/api/framework/seo.js');
   } catch (error) {
     throw new Error(
-      `slice export needs a slicejs-web-framework with prepareSeo pages/notFound/redirects and expandPatternPaths. Update it with "npm install slicejs-web-framework@latest". ${error.message}`
+      `slice export needs a slicejs-web-framework with prepareSeo pages/notFound/redirects and expandPatternPaths. Update it with "${upgradeCmd}". ${error.message}`
     );
   }
 
@@ -25,11 +28,11 @@ async function loadExportFramework() {
   const expandPatternPaths = seoModule?.expandPatternPaths;
   if (typeof prepareSeo !== 'function' || typeof expandPatternPaths !== 'function') {
     throw new Error(
-      'The installed slicejs-web-framework is too old for slice export: prepareSeo must expose pages/notFound/redirects and seo.js must export expandPatternPaths. Update it with "npm install slicejs-web-framework@latest".'
+      `The installed slicejs-web-framework is too old for slice export: prepareSeo must expose pages/notFound/redirects and seo.js must export expandPatternPaths. Update it with "${upgradeCmd}".`
     );
   }
 
-  return { prepareSeo, expandPatternPaths };
+  return { prepareSeo, expandPatternPaths, upgradeCmd };
 }
 
 async function findSeoManifest(projectRoot, distDir, options) {
@@ -70,7 +73,7 @@ export async function buildPrerender(projectRoot, distDir, options) {
   if (!seoFile) return null;
 
   const imagesFile = await findImagesManifest(projectRoot, distDir, options);
-  const { prepareSeo, expandPatternPaths } = await loadExportFramework();
+  const { prepareSeo, expandPatternPaths, upgradeCmd } = await loadExportFramework(projectRoot);
   const seo = await prepareSeo({
     projectRoot,
     mode: 'production',
@@ -85,7 +88,7 @@ export async function buildPrerender(projectRoot, distDir, options) {
 
   if (!(seo.pages instanceof Map) || !(seo.notFound instanceof Map) || !Array.isArray(seo.redirects)) {
     throw new Error(
-      'prepareSeo() from the installed slicejs-web-framework did not return pages/notFound/redirects. Update it with "npm install slicejs-web-framework@latest".'
+      `prepareSeo() from the installed slicejs-web-framework did not return pages/notFound/redirects. Update it with "${upgradeCmd}".`
     );
   }
 

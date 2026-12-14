@@ -35,10 +35,12 @@ export default class BundleGenerator {
     this.srcPath = getSrcPath(moduleUrl);
     this.distPath = getDistPath(moduleUrl);
     this.output = options.output || 'dist';
-    this.verbose = !!options.verbose;
+    this.silent = !!options.silent;
+    this.verbose = !!options.verbose && !this.silent;
     // Import warnings are deduped: the same missing import can be reached from
     // several bundled modules, and each occurrence is not a new problem.
     this.warningMessages = new Set();
+    this.findings = [];
     this.bundlesPath = this.output === 'dist'
       ? path.join(this.distPath, 'bundles')
       : path.join(this.srcPath, 'bundles');
@@ -3294,7 +3296,19 @@ if (window.slice && window.slice.controller) {
     const message = this.buildImportWarningMessage(baseMessage, sourceContext);
     if (this.warningMessages.has(message)) return;
     this.warningMessages.add(message);
-    console.warn(message);
+    this.findings.push({
+      severity: 'warning',
+      code: 'bundle.import-warning',
+      file: sourceContext || null,
+      line: null,
+      component: null,
+      prop: null,
+      message,
+      fix: 'Verify the imported module path exists or is served from src/public/.'
+    });
+    if (!this.silent) {
+      console.warn(message);
+    }
   }
 
   extractLocalBindingsFromImportStatement(statement) {

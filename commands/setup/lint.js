@@ -9,7 +9,8 @@ import fs from 'fs-extra';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import Print from '../Print.js';
-import { installCommand, resolvePackageManager } from '../utils/PackageManager.js';
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
+import { installCommand, resolvePackageManager, runScriptCommand } from '../utils/PackageManager.js';
 import { runGenerateTypes } from '../types/types.js';
 
 export const ESLINT_CONFIG_FILE = 'eslint.config.js';
@@ -39,7 +40,7 @@ const hasLocalPackage = (projectRoot, name) => fs.pathExistsSync(
  * Inspects, installs and writes. `runInstall` is injectable so the tests do not
  * touch the network.
  */
-export async function setupLint({ projectRoot, dryRun = false, withTypes = false, runInstall = null }) {
+export async function setupLint({ projectRoot, dryRun = false, withTypes = false, runInstall = null, silent = false }) {
   const packagePath = path.join(projectRoot, 'package.json');
   if (!(await fs.pathExists(packagePath))) {
     return {
@@ -102,7 +103,8 @@ export async function setupLint({ projectRoot, dryRun = false, withTypes = false
     try {
       await runGenerateTypes({
         projectRoot,
-        outputPath: path.join(projectRoot, 'src', 'slice-build.generated.d.ts')
+        outputPath: path.join(projectRoot, 'src', 'slice-build.generated.d.ts'),
+        silent
       });
       actions.push({ kind: 'types', detail: 'src/slice-build.generated.d.ts + jsconfig.json' });
     } catch (error) {
@@ -115,20 +117,63 @@ export async function setupLint({ projectRoot, dryRun = false, withTypes = false
 
 export default async function setupLintCommand(options = {}, projectRoot) {
   const dryRun = Boolean(options.dryRun);
+  const asJson = Boolean(options.json);
 
   let result;
   try {
-    result = await setupLint({ projectRoot, dryRun, withTypes: Boolean(options.withTypes) });
+    result = await setupLint({ projectRoot, dryRun, withTypes: Boolean(options.withTypes), silent: asJson });
   } catch (error) {
-    Print.error(`slice setup lint: ${error.message}`);
-    process.exitCode = 1;
-    return false;
+    return reportAgenticError({
+      command: 'slice setup lint',
+      code: 'setup.lint-failed',
+      message: `slice setup lint: ${error.message}`,
+      fix: 'Check package.json and network/package-manager availability, then re-run "slice setup lint".',
+      json: asJson
+    });
   }
 
   if (!result.ok) {
-    Print.error(result.error);
-    process.exitCode = 1;
-    return false;
+    return reportAgenticError({
+      command: 'slice setup lint',
+      code: 'setup.lint-invalid-project',
+      file: 'package.json',
+      message: result.error,
+      fix: 'Run this command from a Slice.js project root containing package.json.',
+      json: asJson
+    });
+  }
+
+  const pm = resolvePackageManager(projectRoot).name;
+  const lintScriptCmd = runScriptCommand(pm, 'lint');
+
+  if (asJson) {
+    const findings = result.actions
+      .filter((a) => a.kind === 'types-failed')
+      .map((a) => ({
+        severity: 'warning',
+        code: 'setup.types-failed',
+        file: 'src/slice-build.generated.d.ts',
+        line: null,
+        component: null,
+        prop: null,
+        message: `Could not generate declarations: ${a.detail}`,
+        fix: 'Run "slice types generate --json" to inspect the declaration error.'
+      }));
+    reportCommandGate({
+      ok: true,
+      command: 'slice setup lint',
+      findings,
+      data: {
+        dryRun,
+        withTypes: Boolean(options.withTypes),
+        actions: result.actions
+      },
+      nextSteps: dryRun
+        ? ['Re-run "slice setup lint" without --dry-run to apply changes.']
+        : [`Run "slice lint --json" (or "${lintScriptCmd}") to verify the project.`],
+      json: true
+    });
+    return true;
   }
 
   for (const action of result.actions) {
@@ -146,6 +191,6 @@ export default async function setupLintCommand(options = {}, projectRoot) {
   }
 
   Print.newLine();
-  Print.success('Linting is set up. Run "slice lint" (or "npm run lint").');
+  Print.success(`Linting is set up. Run "slice lint" (or "${lintScriptCmd}").`);
   return true;
 }

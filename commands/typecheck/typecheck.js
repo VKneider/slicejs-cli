@@ -37,30 +37,48 @@ export function resolveProjectConfig(projectRoot, explicit = null) {
 
 function parseTscDiagnostics(output, projectRoot) {
   const findings = [];
-  const pattern = /^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s+(.+)$/;
+  const filePattern = /^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s+(.+)$/;
+  const globalPattern = /^(error|warning)\s+(TS\d+):\s+(.+)$/;
   for (const rawLine of String(output || '').split(/\r?\n/)) {
-    const match = rawLine.match(pattern);
-    if (!match) continue;
-    const [, rawFile, lineStr, , severity, code, message] = match;
-    const rel = path.isAbsolute(rawFile)
-      ? path.relative(projectRoot, rawFile).replace(/\\/g, '/')
-      : rawFile.replace(/\\/g, '/');
-    findings.push({
-      severity,
-      code: `tsc.${code}`,
-      file: rel,
-      line: Number(lineStr),
-      component: null,
-      prop: null,
-      message: message.trim(),
-      fix: `Fix ${code} at ${rel}:${lineStr} and re-run "slice typecheck".`
-    });
+    const match = rawLine.match(filePattern);
+    if (match) {
+      const [, rawFile, lineStr, , severity, code, message] = match;
+      const rel = path.isAbsolute(rawFile)
+        ? path.relative(projectRoot, rawFile).replace(/\\/g, '/')
+        : rawFile.replace(/\\/g, '/');
+      findings.push({
+        severity,
+        code: `tsc.${code}`,
+        file: rel,
+        line: Number(lineStr),
+        component: null,
+        prop: null,
+        message: message.trim(),
+        fix: `Fix ${code} at ${rel}:${lineStr} and re-run "slice typecheck".`
+      });
+      continue;
+    }
+    const globalMatch = rawLine.match(globalPattern);
+    if (globalMatch) {
+      const [, severity, code, message] = globalMatch;
+      findings.push({
+        severity,
+        code: `tsc.${code}`,
+        file: null,
+        line: null,
+        component: null,
+        prop: null,
+        message: message.trim(),
+        fix: `Fix TypeScript configuration error ${code} and re-run "slice typecheck".`
+      });
+    }
   }
   return findings;
 }
 
 export default async function typecheckCommand(options = {}, projectRoot) {
   const asJson = Boolean(options?.json);
+  const preFindings = [];
 
   // Check the declarations that exist now, not the ones from before the last
   // `slice get`: the registry changed, so the .d.ts has to follow.
@@ -68,7 +86,20 @@ export default async function typecheckCommand(options = {}, projectRoot) {
     try {
       const types = await runTypeRefresh(projectRoot, options);
       if (types && !asJson) reportTypesRefresh(types, projectRoot);
+      if (asJson && Array.isArray(types?.warnings)) {
+        preFindings.push(...types.warnings);
+      }
     } catch (error) {
+      preFindings.push({
+        severity: 'warning',
+        code: 'typecheck.types-refresh-failed',
+        file: 'src/slice-build.generated.d.ts',
+        line: null,
+        component: null,
+        prop: null,
+        message: `Could not refresh the generated types: ${error.message}`,
+        fix: 'Run "slice types generate --json" to inspect the declaration error.'
+      });
       if (!asJson) Print.warning(`Could not refresh the generated types: ${error.message}`);
     }
   }
@@ -116,10 +147,23 @@ export default async function typecheckCommand(options = {}, projectRoot) {
 
   if (asJson) {
     const combined = `${result.stdout || ''}\n${result.stderr || ''}`;
-    const findings = parseTscDiagnostics(combined, projectRoot);
+    const tscFindings = parseTscDiagnostics(combined, projectRoot);
+    const findings = [...preFindings, ...tscFindings];
+    const ok = result.status === 0;
+    if (!ok && tscFindings.length === 0) {
+      findings.push({
+        severity: 'error',
+        code: 'tsc.failed',
+        file: path.relative(projectRoot, config).replace(/\\/g, '/'),
+        line: null,
+        component: null,
+        prop: null,
+        message: combined.trim() || `tsc exited with status ${result.status}`,
+        fix: 'Inspect the TypeScript error above (or re-run "slice typecheck" without --json).'
+      });
+    }
     const errors = findings.filter((f) => f.severity === 'error');
     const warnings = findings.filter((f) => f.severity !== 'error');
-    const ok = result.status === 0;
     emitJsonResult({
       ok,
       command: 'slice typecheck',

@@ -33,16 +33,19 @@ import { runGenerateTypes } from './commands/types/types.js';
 import { runDocsGet, runDocsList, runDocsSearch } from './commands/docs/docs.js';
 import { checkDocs, generateDocs, hasDocumentationScaffold } from './commands/docs/index.js';
 
-async function syncAgentDocs() {
+async function syncAgentDocs({ quiet = false } = {}) {
   const projectRoot = getProjectRoot(import.meta.url);
   if (!(await hasDocumentationScaffold(projectRoot))) return;
   try {
     await generateDocs({
       projectRoot,
       target: 'agents',
+      silent: quiet
     });
   } catch (error) {
-    Print.warning(`Could not update AGENTS.md: ${error.message}`);
+    if (!quiet) {
+      Print.warning(`Could not update AGENTS.md: ${error.message} — re-run "slice docs generate agents".`);
+    }
   }
 }
 import { cleanBundles, bundleInfo } from './commands/bundle/bundle.js';
@@ -77,7 +80,13 @@ function parsePort(value) {
   if (!value) return undefined;
   const port = parseInt(value, 10);
   if (isNaN(port) || port < 1 || port > 65535) {
-    Print.error(`Invalid port: "${value}". Must be a number between 1 and 65535.`);
+    reportAgenticError({
+      command: 'slice',
+      code: 'cli.invalid-port',
+      message: `Invalid port "${value}". Must be an integer between 1 and 65535.`,
+      fix: 'Pass a valid port number, e.g. "-p 3001".',
+      json: process.argv.includes('--json')
+    });
     process.exit(1);
   }
   return port;
@@ -345,9 +354,10 @@ const buildCommand = sliceClient.command("build")
 buildCommand
   .command("clean")
   .description("Remove all generated bundles")
-  .action(async () => {
+  .option("--json", "Print machine-readable JSON")
+  .action(async (options) => {
     await runWithVersionCheck(async () => {
-      return await cleanBundles();
+      return await cleanBundles(options);
     });
   });
 
@@ -378,7 +388,8 @@ buildCommand
   .option("--sourcemap", "Emit a source map (.map) next to each minified bundle")
   .option("--hash-filenames", "Add a content hash to bundle filenames for immutable CDN caching")
   .option("--compress", "Precompress dist assets to .gz and .br (brotli) for static serving")
-  .option("--skip-clean", "Skip cleaning dist before build");
+  .option("--skip-clean", "Skip cleaning dist before build")
+  .option("--json", "Print machine-readable JSON build report, findings, and next steps");
 
 // EXPORT COMMAND - STATIC HOST PACKAGE (experimental)
 sliceClient
@@ -400,7 +411,7 @@ sliceClient
   .option("--compress", "Precompress dist assets (delegated to build)")
   .option("--no-minify", "Disable minification (enabled by default)")
   .option("--no-obfuscate", "Disable obfuscation (enabled by default)")
-  .option("--json", "Print machine-readable JSON (for --check / --dry-run)")
+  .option("--json", "Print machine-readable JSON (for export, --check, and --dry-run)")
   .action(async (options) => {
     await withNodeEnv('production', () => runWithVersionCheck(async () => {
       const ok = await exportStatic(options);
@@ -448,7 +459,9 @@ componentCommand
   .alias("new")
   .description("Create a component")
   .option("-c, --category <category>", "Component category (e.g. Visual, Service, AppComponents). Skips the prompt when provided.")
+  .option("--json", "Print machine-readable JSON")
   .action(async (name, options) => {
+    const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
       const categories = getCategories();
       if (categories.length === 0) {
@@ -457,7 +470,8 @@ componentCommand
           code: 'config.no-categories',
           file: 'src/sliceConfig.json',
           message: 'No component categories found in your project configuration.',
-          fix: 'Run "slice init -y" or declare paths.components in src/sliceConfig.json.'
+          fix: 'Run "slice init -y" or declare paths.components in src/sliceConfig.json.',
+          json: asJson
         });
       }
 
@@ -489,11 +503,12 @@ componentCommand
       }
 
       if (prompts.length > 0) {
-        if (!isInteractive()) {
+        if (!isInteractive() || asJson) {
           return failNonInteractive({
             command: 'slice component create',
             reason: 'Missing required component name or --category in non-interactive mode.',
-            fixCommand: `slice component create ${componentName || '<ComponentName>'} -c ${category || categories[0]}`
+            fixCommand: `slice component create ${componentName || '<ComponentName>'} -c ${category || categories[0]}${asJson ? ' --json' : ''}`,
+            json: asJson
           });
         }
         const answers = await inquirer.prompt(prompts);
@@ -501,11 +516,16 @@ componentCommand
         category = category ?? answers.category;
       }
 
-      const result = createComponent(componentName, category);
+      const result = createComponent(componentName, category, { json: asJson });
       if (result) {
-        Print.success(`Component '${componentName}' created successfully in category '${category}'`);
-        listComponents({ category });
-        await syncAgentDocs();
+        if (!asJson) {
+          Print.success(`Component '${componentName}' created successfully in category '${category}'`);
+          listComponents({ category });
+        } else {
+          // Keep components.js synced without printing a table over JSON stdout
+          listComponents({ category, quiet: true });
+        }
+        await syncAgentDocs({ quiet: asJson });
         return true;
       }
       return false;
@@ -533,7 +553,9 @@ componentCommand
   .description("Delete a component")
   .option("-c, --category <category>", "Component category. Skips the category prompt when provided.")
   .option("-y, --yes", "Skip the confirmation prompt (for non-interactive use)")
+  .option("--json", "Print machine-readable JSON")
   .action(async (name, options) => {
+    const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
       const categories = getCategories();
       if (categories.length === 0) {
@@ -542,7 +564,8 @@ componentCommand
           code: 'config.no-categories',
           file: 'src/sliceConfig.json',
           message: 'No component categories available in configuration.',
-          fix: 'Run "slice init -y" or declare paths.components in src/sliceConfig.json.'
+          fix: 'Run "slice init -y" or declare paths.components in src/sliceConfig.json.',
+          json: asJson
         });
       }
 
@@ -551,11 +574,12 @@ componentCommand
         let componentName = name;
 
         if (!category) {
-          if (!isInteractive()) {
+          if (!isInteractive() || asJson) {
             return failNonInteractive({
               command: 'slice component delete',
               reason: 'Missing --category in non-interactive mode.',
-              fixCommand: `slice component delete ${componentName || '<ComponentName>'} -c ${categories[0]} -y`
+              fixCommand: `slice component delete ${componentName || '<ComponentName>'} -c ${categories[0]} -y${asJson ? ' --json' : ''}`,
+              json: asJson
             });
           }
           const categoryAnswer = await inquirer.prompt([
@@ -576,7 +600,8 @@ componentCommand
             code: 'config.load-failed',
             file: 'src/sliceConfig.json',
             message: 'Could not load configuration.',
-            fix: 'Ensure src/sliceConfig.json exists and contains valid JSON.'
+            fix: 'Ensure src/sliceConfig.json exists and contains valid JSON.',
+            json: asJson
           });
         }
 
@@ -586,7 +611,8 @@ componentCommand
             code: 'component.invalid-category',
             file: 'src/sliceConfig.json',
             message: `Invalid category: '${category}'. Available categories: ${categories.join(", ")}.`,
-            fix: `Re-run with -c set to one of: ${categories.join(", ")}.`
+            fix: `Re-run with -c set to one of: ${categories.join(", ")}.`,
+            json: asJson
           });
         }
 
@@ -599,7 +625,8 @@ componentCommand
             code: 'component.category-path-missing',
             file: categoryPath,
             message: `Category path does not exist: ${categoryPath}.`,
-            fix: `Check paths.components.${category}.path in src/sliceConfig.json.`
+            fix: `Check paths.components.${category}.path in src/sliceConfig.json.`,
+            json: asJson
           });
         }
 
@@ -610,15 +637,16 @@ componentCommand
           });
 
           if (components.length === 0) {
-            Print.info(`No components found in category '${category}'`);
+            if (!asJson) Print.info(`No components found in category '${category}'`);
             return true;
           }
 
-          if (!isInteractive()) {
+          if (!isInteractive() || asJson) {
             return failNonInteractive({
               command: 'slice component delete',
               reason: 'Missing component name in non-interactive mode.',
-              fixCommand: `slice component delete <ComponentName> -c ${category} -y`
+              fixCommand: `slice component delete <ComponentName> -c ${category} -y${asJson ? ' --json' : ''}`,
+              json: asJson
             });
           }
 
@@ -634,11 +662,12 @@ componentCommand
         }
 
         if (!options.yes) {
-          if (!isInteractive()) {
+          if (!isInteractive() || asJson) {
             return failNonInteractive({
               command: 'slice component delete',
               reason: `Deleting '${componentName}' requires confirmation in non-interactive mode.`,
-              fixCommand: `slice component delete ${componentName} -c ${category} -y`
+              fixCommand: `slice component delete ${componentName} -c ${category} -y${asJson ? ' --json' : ''}`,
+              json: asJson
             });
           }
           const { confirm } = await inquirer.prompt([
@@ -655,10 +684,14 @@ componentCommand
           }
         }
 
-        if (deleteComponent(componentName, category)) {
-          Print.success(`Component ${componentName} deleted successfully`);
-          listComponents({ category });
-          await syncAgentDocs();
+        if (deleteComponent(componentName, category, { json: asJson })) {
+          if (!asJson) {
+            Print.success(`Component ${componentName} deleted successfully`);
+            listComponents({ category });
+          } else {
+            listComponents({ category, quiet: true });
+          }
+          await syncAgentDocs({ quiet: asJson });
           return true;
         }
         return false;
@@ -667,7 +700,8 @@ componentCommand
           command: 'slice component delete',
           code: 'component.delete-failed',
           message: `Deleting component failed: ${error.message}`,
-          fix: 'Verify the component name and category, then re-run "slice component delete <Name> -c <Category> -y".'
+          fix: 'Verify the component name and category, then re-run "slice component delete <Name> -c <Category> -y".',
+          json: asJson
         });
       }
     });
@@ -684,9 +718,10 @@ skillCommand
   .alias("install")
   .description("Install the slice-js-developer skill into .claude/skills/")
   .option("-f, --force", "Overwrite an already-installed skill without prompting")
+  .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      return await addSkill({ force: options.force });
+      return await addSkill({ force: options.force, json: Boolean(options.json) });
     });
   });
 
@@ -733,13 +768,16 @@ docsCommand
   .command("generate [target]")
   .description("Generate project documentation: all, agents, types, or events")
   .option("-o, --output <path>", "Custom types output path", "src/slice-build.generated.d.ts")
+  .option("--json", "Print machine-readable JSON")
   .action(async (target, options) => {
     await runWithVersionCheck(async () => {
-      await generateDocs({
+      const res = await generateDocs({
         projectRoot: getProjectRoot(import.meta.url),
         target: target || 'all',
         outputPath: options.output,
+        json: Boolean(options?.json)
       });
+      return res?.ok !== false;
     });
   });
 
@@ -761,9 +799,10 @@ docsCommand
 skillCommand
   .command("update")
   .description("Update the installed skill to the latest compatible version")
-  .action(async () => {
+  .option("--json", "Print machine-readable JSON")
+  .action(async (options) => {
     await runWithVersionCheck(async () => {
-      return await updateSkill();
+      return await updateSkill({ json: Boolean(options?.json) });
     });
   });
 
@@ -784,6 +823,7 @@ typesCommand
   .command("generate")
   .description("Generate src/slice-build.generated.d.ts for slice.build autocomplete")
   .option("-o, --output <path>", "Custom output path", "src/slice-build.generated.d.ts")
+  .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
       const projectRoot = getProjectRoot(import.meta.url);
@@ -791,9 +831,10 @@ typesCommand
         ? options.output
         : path.join(projectRoot, options.output);
 
-      await runGenerateTypes({
+      return await runGenerateTypes({
         projectRoot,
-        outputPath
+        outputPath,
+        json: Boolean(options?.json)
       });
     });
   });
@@ -805,14 +846,17 @@ registryCommand
   .option("-f, --force", "Force overwrite existing components")
   .option("-s, --service", "Install Service components instead of Visual")
   .option("--no-deps", "Do not resolve and install component dependencies")
+  .option("--json", "Print machine-readable JSON")
   .action(async (components, options) => {
+    const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
       const ok = await getComponent(components, {
         force: options.force,
         service: options.service,
-        deps: options.deps
+        deps: options.deps,
+        json: asJson
       });
-      if (ok) await syncAgentDocs();
+      if (ok) await syncAgentDocs({ quiet: asJson });
       return ok;
     });
   });
@@ -834,12 +878,15 @@ registryCommand
   .command("sync")
   .description("Update installed components")
   .option("-f, --force", "Force update without confirmation")
+  .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
+    const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
       const ok = await syncComponents({
-        force: options.force
+        force: options.force,
+        json: asJson
       });
-      if (ok) await syncAgentDocs();
+      if (ok) await syncAgentDocs({ quiet: asJson });
       return ok;
     });
   });
@@ -851,23 +898,27 @@ sliceClient
   .option("-f, --force", "Force overwrite existing components")
   .option("-s, --service", "Install Service components instead of Visual")
   .option("--no-deps", "Do not resolve and install component dependencies")
+  .option("--json", "Print machine-readable JSON")
   .action(async (components, options) => {
+    const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
       if (!components || components.length === 0) {
         return reportAgenticError({
           command: 'slice get',
           code: 'cli.missing-argument',
           message: 'No component names were provided to "slice get".',
-          fix: 'Pass one or more component names (e.g. "slice get Button Card" or "slice get FetchManager --service"), or run "slice browse --json".'
+          fix: 'Pass one or more component names (e.g. "slice get Button Card" or "slice get FetchManager --service"), or run "slice browse --json".',
+          json: asJson
         });
       }
 
       const ok = await getComponent(components, {
         force: options.force,
         service: options.service,
-        deps: options.deps
+        deps: options.deps,
+        json: asJson
       });
-      if (ok) await syncAgentDocs();
+      if (ok) await syncAgentDocs({ quiet: asJson });
       return ok;
     });
   });
@@ -886,12 +937,15 @@ sliceClient
   .command("sync")
   .description("Update installed components")
   .option("-f, --force", "Force update without confirmation")
+  .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
+    const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
       const ok = await syncComponents({
-        force: options.force
+        force: options.force,
+        json: asJson
       });
-      if (ok) await syncAgentDocs();
+      if (ok) await syncAgentDocs({ quiet: asJson });
       return ok;
     });
   });
@@ -943,6 +997,7 @@ setupCommand
   .description("Install ESLint and add the shared Slice config")
   .option("--dry-run", "Show what would change, write nothing")
   .option("--with-types", "Also install TypeScript and add a typecheck script")
+  .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
       return await setupLintCommand(options, getProjectRoot(import.meta.url));
@@ -972,6 +1027,7 @@ seoCommand
   .description("Write public/sitemap.xml (and robots.txt) from seo.json")
   .option("--yes", "overwrite existing files without asking")
   .option("--dry-run", "show what would change, write nothing")
+  .option("--json", "Print machine-readable JSON findings")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
       return await seoSitemap(options, getProjectRoot(import.meta.url));
@@ -1020,6 +1076,7 @@ translatorCommand
   .option("--default <locale>", "default locale (default: the first of --locales)")
   .option("--path <path>", "dictionary folder served by the app", "/locales")
   .option("--dry-run", "show what would change, write nothing")
+  .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
       return await translatorInit(options, getProjectRoot(import.meta.url));
@@ -1104,25 +1161,25 @@ sliceClient.addHelpText('after', `
 Common Usage Examples (non-interactive / agent-ready):
   slice init my-app -y --pm pnpm          - Initialize a new Slice.js project
   slice dev                               - Start development server (src/ + HMR)
-  slice build                             - Validate, optimize, and bundle to dist/
+  slice build --json                      - Validate, optimize, and bundle to dist/ (JSON report)
   slice build info --json                 - Inspect generated bundle stats as JSON
   slice export --check --json             - Validate a static export folder
   slice start                             - Serve production build from dist/
-  slice get Button Card Input             - Install Visual components from registry
+  slice get Button Card Input --json      - Install Visual components from registry
   slice get FetchManager -s --force       - Install/overwrite a Service component
   slice browse --json                     - List all registry components as JSON
-  slice sync --force                      - Update installed Visual components
-  slice component create MyCard -c AppComponents - Scaffold a local component
-  slice component delete MyCard -c AppComponents -y - Delete a local component
+  slice sync --force --json               - Update installed Visual components
+  slice component create MyCard -c AppComponents --json - Scaffold a local component
+  slice component delete MyCard -c AppComponents -y --json - Delete a local component
   slice list --json                       - List local components as JSON
   slice doctor --json                     - Run project diagnostics with structured findings
   slice docs check --json                 - Verify AGENTS.md, types, and event docs
-  slice docs generate                     - Regenerate AGENTS.md, types, and event docs
+  slice docs generate --json              - Regenerate AGENTS.md, types, and event docs
   slice seo check --json                  - Validate seo.json and sitemap.xml
   slice translator check --json           - Verify translation keys across all locales
   slice lint --json                       - Run ESLint with structured findings
   slice typecheck --json                  - Run TypeScript check with structured diagnostics
-  slice types generate                    - Generate TypeScript typings for slice.build
+  slice types generate --json             - Generate TypeScript typings for slice.build
   slice skill status --json               - Check installed vs latest developer skill
   slice version --json --offline          - Print CLI & framework versions as JSON
 

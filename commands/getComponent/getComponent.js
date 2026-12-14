@@ -5,12 +5,20 @@ import path from "path";
 import inquirer from "inquirer";
 import validations from "../Validations.js";
 import Print from "../Print.js";
-import { getComponentsJsPath, getPath } from "../utils/PathHelper.js";
+import { getComponentsJsPath, getPath, getProjectRoot } from "../utils/PathHelper.js";
 import { loadConfig as sharedLoadConfig } from "../utils/loadConfig.js";
 import { analyzeSource } from "../utils/analyzeSource.js";
+import { resolvePackageManager, installCommand } from "../utils/PackageManager.js";
 import { isInteractive } from "../utils/tty.js";
-import { emitJsonResult, failNonInteractive, reportAgenticError } from "../utils/DiagnosticReporter.js";
+import { emitJsonResult, failNonInteractive, reportAgenticError, reportCommandGate } from "../utils/DiagnosticReporter.js";
 import ora from "ora";
+
+function createSpinner(text, quiet = false) {
+  if (quiet || !isInteractive()) {
+    return { text, start() { return this; }, stop() {} };
+  }
+  return ora(text).start();
+}
 
 // Base URL of the Slice.js documentation repository
 const DOCS_REPO_BASE_URL = 'https://raw.githubusercontent.com/VKneider/slicejs-components/master/src/Components';
@@ -85,9 +93,10 @@ class ComponentRegistry {
     }
   }
 
-  async loadRegistry() {
+  async loadRegistry(options = {}) {
+    const quiet = Boolean(options?.quiet);
     await this._ensureConfig();
-    Print.info('Loading component registry from official repository...');
+    if (!quiet) Print.info('Loading component registry from official repository...');
 
     try {
       const response = await fetch(COMPONENTS_REGISTRY_URL);
@@ -107,9 +116,10 @@ class ComponentRegistry {
       const allComponents = JSON.parse(match[1]);
 
       // Filter only Visual and Service components
-      this.componentsRegistry = this.filterOfficialComponents(allComponents);
+      this.componentsRegistry = this.filterOfficialComponents(allComponents, { quiet });
 
-      Print.success('Component registry loaded successfully');} catch (error) {
+      if (!quiet) Print.success('Component registry loaded successfully');
+    } catch (error) {
       throw new Error(`Could not load the component registry: ${error.message}`, { cause: error });
     }
   }
@@ -120,7 +130,8 @@ class ComponentRegistry {
  * @param {object} allComponents - Object with all registry components
  * @returns {object} - Filtered object with only Visual and Service
  */
-filterOfficialComponents(allComponents) {
+filterOfficialComponents(allComponents, options = {}) {
+  const quiet = Boolean(options?.quiet);
   const filtered = {};
   let excludedCount = 0;
   
@@ -133,7 +144,7 @@ filterOfficialComponents(allComponents) {
     }
   });
   
-  if (excludedCount > 0) {
+  if (excludedCount > 0 && !quiet) {
     Print.info(`Filtered out ${excludedCount} non-Visual/Service components from registry`);
   }
   
@@ -238,7 +249,7 @@ filterOfficialComponents(allComponents) {
     const failedFiles = [];
     const total = component.files.length;
     let done = 0;
-    const spinner = ora(`Downloading ${componentName} 0/${total}`).start();
+    const spinner = createSpinner(`Downloading ${componentName} 0/${total}`, this._quiet);
     const BINARY_EXTENSIONS = ['.eot', '.woff2', '.woff', '.ttf'];
     const worker = async (fileName) => {
       const url = `${DOCS_REPO_BASE_URL}/${category}/${componentName}/${fileName}`;
@@ -453,7 +464,23 @@ filterOfficialComponents(allComponents) {
       this._reportedExternal ??= new Set();
       if (this._reportedExternal.has(root)) continue;
       this._reportedExternal.add(root);
-      Print.warning(`↳ npm package required: "${root}" — install it in your project (e.g. "pnpm add ${root}")`);
+      const pm = resolvePackageManager(getProjectRoot(import.meta.url)).name;
+      const installCmd = installCommand(pm, root);
+      if (Array.isArray(this._findings)) {
+        this._findings.push({
+          severity: 'warning',
+          code: 'registry.external-package-required',
+          file: 'package.json',
+          line: null,
+          component: null,
+          prop: null,
+          message: `npm package required: "${root}".`,
+          fix: `Install it in your project: ${installCmd}`
+        });
+      }
+      if (!this._quiet) {
+        Print.warning(`↳ npm package required: "${root}" — install it in your project (e.g. "${installCmd}")`);
+      }
     }
 
     // 1) Component dependencies via slice.build('X').
@@ -551,7 +578,7 @@ filterOfficialComponents(allComponents) {
     Print.info(`Getting ${componentNames.length} ${category} components from official repository...`);
     const total = componentNames.length;
     let done = 0;
-    const spinner = ora(`Installing 0/${total}`).start();
+    const spinner = createSpinner(`Installing 0/${total}`, this._quiet);
     const worker = async (componentName) => {
       try {
         const result = await this.installComponent(componentName, category, force, { seen, withDeps });
@@ -779,21 +806,30 @@ const sharedRegistry = new ComponentRegistry();
 
 // Main get function
 async function getComponents(componentNames = [], options = {}) {
+  const asJson = Boolean(options?.json);
+  sharedRegistry._quiet = asJson;
+  sharedRegistry._findings = [];
+
   try {
-    await sharedRegistry.loadRegistry();
+    await sharedRegistry.loadRegistry({ quiet: asJson });
   } catch (error) {
-    Print.error('Could not load component registry from official repository');
-    Print.info('Check your internet connection and try again');
-    return false;
+    return reportAgenticError({
+      command: 'slice get',
+      code: 'registry.fetch-failed',
+      message: `Could not load component registry from official repository: ${error.message}`,
+      fix: 'Check your internet connection and re-run "slice get".',
+      json: asJson
+    });
   }
 
   // Interactive mode if no components specified
   if (!componentNames || componentNames.length === 0) {
-    if (!isInteractive()) {
+    if (!isInteractive() || asJson) {
       return failNonInteractive({
         command: 'slice registry get',
         reason: 'No component names were provided and interactive selection requires a TTY.',
-        fixCommand: 'slice get <ComponentName>   (run "slice browse --json" to list available components)'
+        fixCommand: 'slice get <ComponentName>   (run "slice browse --json" to list available components)',
+        json: asJson
       });
     }
     await sharedRegistry.interactiveInstall();
@@ -811,20 +847,45 @@ async function getComponents(componentNames = [], options = {}) {
     const componentInfo = sharedRegistry.findComponentInRegistry(componentNames[0]);
 
     if (!componentInfo) {
-      Print.error(`Component '${componentNames[0]}' not found in official repository`);
-      Print.commandExample('View available components', 'slice browse');
-      return false;
+      return reportAgenticError({
+        command: 'slice get',
+        code: 'registry.component-not-found',
+        component: componentNames[0],
+        message: `Component "${componentNames[0]}" not found in official repository.`,
+        fix: 'Run "slice browse --json" to list valid component names.',
+        json: asJson
+      });
     }
 
     // Use the category from registry unless Service is explicitly requested
     const actualCategory = options.service ? 'Service' : componentInfo.category;
 
     try {
-      await sharedRegistry.installComponent(componentInfo.name, actualCategory, options.force, { seen: new Set(), withDeps });
-      return true;
+      const ok = await sharedRegistry.installComponent(componentInfo.name, actualCategory, options.force, { seen: new Set(), withDeps });
+      if (asJson) {
+        reportCommandGate({
+          ok: Boolean(ok),
+          command: 'slice get',
+          findings: sharedRegistry._findings,
+          data: {
+            requested: [componentInfo.name],
+            category: actualCategory,
+            installed: ok ? [componentInfo.name] : [],
+            failed: ok ? [] : [componentInfo.name]
+          },
+          json: true
+        });
+      }
+      return Boolean(ok);
     } catch (error) {
-      Print.error(`Error installing component: ${error.message}`);
-      return false;
+      return reportAgenticError({
+        command: 'slice get',
+        code: 'registry.install-failed',
+        component: componentInfo.name,
+        message: `Error installing component "${componentInfo.name}": ${error.message}`,
+        fix: `Re-run "slice get ${componentInfo.name} --force" or inspect network/filesystem permissions.`,
+        json: asJson
+      });
     }
   } else {
     // Multiple components install
@@ -834,10 +895,45 @@ async function getComponents(componentNames = [], options = {}) {
 
     try {
       const results = await sharedRegistry.installMultipleComponents(normalizedComponents, category, options.force, withDeps);
-      return !Array.isArray(results) || results.every((r) => r.success);
+      const ok = !Array.isArray(results) || results.every((r) => r.success);
+      if (asJson) {
+        const installed = (results || []).filter((r) => r.success).map((r) => r.name);
+        const failed = (results || []).filter((r) => !r.success);
+        const findings = [
+          ...sharedRegistry._findings,
+          ...failed.map((f) => ({
+            severity: 'error',
+            code: 'registry.install-failed',
+            file: null,
+            line: null,
+            component: f.name,
+            prop: null,
+            message: f.error || `Failed to install "${f.name}".`,
+            fix: `Re-run "slice get ${f.name} --force".`
+          }))
+        ];
+        reportCommandGate({
+          ok,
+          command: 'slice get',
+          findings,
+          data: {
+            requested: normalizedComponents,
+            category,
+            installed,
+            failed: failed.map((f) => f.name)
+          },
+          json: true
+        });
+      }
+      return ok;
     } catch (error) {
-      Print.error(`Error installing components: ${error.message}`);
-      return false;
+      return reportAgenticError({
+        command: 'slice get',
+        code: 'registry.install-failed',
+        message: `Error installing components: ${error.message}`,
+        fix: 'Re-run "slice get <ComponentName> --force" or check network connectivity.',
+        json: asJson
+      });
     }
   }
 }
@@ -846,13 +942,16 @@ async function getComponents(componentNames = [], options = {}) {
 async function listComponents(options = {}) {
   const asJson = Boolean(options?.json);
   try {
-    await sharedRegistry.loadRegistry();
+    await sharedRegistry.loadRegistry({ quiet: asJson });
     if (asJson) {
       const visual = Object.keys(sharedRegistry.getAvailableComponents('Visual')).sort((a, b) => a.localeCompare(b));
       const service = Object.keys(sharedRegistry.getAvailableComponents('Service')).sort((a, b) => a.localeCompare(b));
       emitJsonResult({
         ok: true,
         command: 'slice browse',
+        summary: { errors: 0, warnings: 0 },
+        findings: [],
+        nextSteps: [],
         data: {
           total: visual.length + service.length,
           visual,
@@ -876,13 +975,30 @@ async function listComponents(options = {}) {
 
 // Sync components function
 async function syncComponents(options = {}) {
+  const asJson = Boolean(options?.json);
+  sharedRegistry._quiet = asJson;
+  sharedRegistry._findings = [];
   try {
-    await sharedRegistry.loadRegistry();
-    return await sharedRegistry.updateAllComponents(options.force);
+    await sharedRegistry.loadRegistry({ quiet: asJson });
+    const ok = await sharedRegistry.updateAllComponents(options.force);
+    if (asJson) {
+      reportCommandGate({
+        ok: Boolean(ok),
+        command: 'slice sync',
+        findings: sharedRegistry._findings,
+        data: { force: Boolean(options.force) },
+        json: true
+      });
+    }
+    return Boolean(ok);
   } catch (error) {
-    Print.error('Could not load component registry from official repository');
-    Print.info('Check your internet connection and try again');
-    return false;
+    return reportAgenticError({
+      command: 'slice sync',
+      code: 'registry.sync-failed',
+      message: `Could not sync components from official repository: ${error.message}`,
+      fix: 'Check your internet connection and re-run "slice sync --force".',
+      json: asJson
+    });
   }
 }
 

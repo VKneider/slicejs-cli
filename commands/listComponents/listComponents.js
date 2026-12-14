@@ -220,6 +220,10 @@ function listComponentsReal(options = {}) {
       const components = scanComponentsFromConfig(loaded.config);
       writeRegistry(components);
 
+      if (options.quiet) {
+         return true;
+      }
+
       const filter = options.category
          ? Object.entries(components).filter(([, data]) => data.category.toLowerCase() === String(options.category).toLowerCase())
          : Object.entries(components);

@@ -7,7 +7,7 @@ import { generateTypesFile, runGenerateTypes } from '../types/types.js';
 import { scanComponentCatalog, loadProjectConfig } from '../utils/componentCatalog.js';
 import { checkAgents, generateAgents } from './agents.js';
 import { checkEventDocs, generateEventDocs } from './events.js';
-import { reportCommandGate } from '../utils/DiagnosticReporter.js';
+import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 
 const TARGETS = new Set(['all', 'agents', 'types', 'events']);
 
@@ -35,8 +35,26 @@ export async function hasDocumentationScaffold(projectRoot) {
    return fs.pathExists(path.join(projectRoot, 'docs', 'events', 'index.md'));
 }
 
-export async function generateDocs({ projectRoot, target = 'all', outputPath }) {
-   const only = normalizeTarget(target);
+export async function generateDocs({ projectRoot, target = 'all', outputPath, json = false, silent = false }) {
+   const asJson = Boolean(json);
+   const quiet = asJson || Boolean(silent);
+   let only;
+   try {
+      only = normalizeTarget(target);
+   } catch (error) {
+      if (asJson) {
+         reportAgenticError({
+            command: 'slice docs generate',
+            code: 'docs.unknown-target',
+            message: error.message,
+            fix: 'Re-run with one of: slice docs generate [all|agents|types|events].',
+            json: true
+         });
+         return { ok: false, written: [] };
+      }
+      throw error;
+   }
+
    const catalog = await loadCatalog(projectRoot);
    const written = [];
 
@@ -49,7 +67,7 @@ export async function generateDocs({ projectRoot, target = 'all', outputPath }) 
       const resolvedOutput = outputPath
          ? (path.isAbsolute(outputPath) ? outputPath : path.join(projectRoot, outputPath))
          : path.join(projectRoot, 'src', 'slice-build.generated.d.ts');
-      await runGenerateTypes({ projectRoot, outputPath: resolvedOutput });
+      await runGenerateTypes({ projectRoot, outputPath: resolvedOutput, silent: quiet });
       written.push(resolvedOutput);
    }
 
@@ -58,11 +76,28 @@ export async function generateDocs({ projectRoot, target = 'all', outputPath }) 
       written.push(...result.files);
    }
 
-   Print.success(`Documentation generated (${only}).`);
-   for (const file of [...new Set(written)].sort()) {
-      Print.info(path.relative(projectRoot, file).replace(/\\/g, '/'));
+   const uniqueRel = [...new Set(written)]
+      .map((file) => path.relative(projectRoot, file).replace(/\\/g, '/'))
+      .sort();
+
+   if (asJson) {
+      reportCommandGate({
+         ok: true,
+         command: `slice docs generate${only === 'all' ? '' : ` ${only}`}`,
+         findings: [],
+         data: { target: only, written: uniqueRel },
+         json: true
+      });
+      return { ok: true, written };
    }
-   return { written };
+
+   if (!quiet) {
+      Print.success(`Documentation generated (${only}).`);
+      for (const file of uniqueRel) {
+         Print.info(file);
+      }
+   }
+   return { ok: true, written };
 }
 
 const normalizeEol = (text) => String(text ?? '').replace(/\r\n/g, '\n');
@@ -72,7 +107,7 @@ async function checkTypes({ projectRoot }) {
    const issues = [];
    try {
       const outputPath = path.join(tempRoot, 'slice-build.generated.d.ts');
-      const result = await generateTypesFile({ projectRoot, outputPath });
+      const result = await generateTypesFile({ projectRoot, outputPath, silent: true });
       const pairs = [
          [outputPath, path.join(projectRoot, 'src', 'slice-build.generated.d.ts')],
          [path.join(tempRoot, 'slice-runtime.generated.d.ts'), path.join(projectRoot, 'src', 'slice-runtime.generated.d.ts')],
@@ -95,7 +130,7 @@ async function checkTypes({ projectRoot }) {
    return issues;
 }
 
-export async function checkDocs({ projectRoot, target = 'all', json = false }) {
+export async function checkDocs({ projectRoot, target = 'all', json = false, silent = false }) {
    const only = normalizeTarget(target);
    const catalog = await loadCatalog(projectRoot);
    const issues = [];
@@ -116,7 +151,21 @@ export async function checkDocs({ projectRoot, target = 'all', json = false }) {
 
    const fixCmd = `slice docs generate${only === 'all' ? '' : ` ${only}`}`;
    const findings = issues.map((issue) => {
-      const fileMatch = issue.match(/^(?:missing|outdated)\s+(.+)$/);
+      const placeholderMatch = issue.match(/^placeholder purpose in\s+(.+)$/);
+      if (placeholderMatch) {
+         const file = placeholderMatch[1].trim();
+         return {
+            severity: 'error',
+            code: 'docs.placeholder-purpose',
+            file,
+            line: null,
+            component: 'Documentation',
+            prop: null,
+            message: issue,
+            fix: `Replace the placeholder purpose in ${file} with a concise category description.`
+         };
+      }
+      const fileMatch = issue.match(/^(?:missing|outdated|orphan)\s+(.+)$/);
       return {
          severity: 'error',
          code: 'docs.drift',
@@ -130,19 +179,21 @@ export async function checkDocs({ projectRoot, target = 'all', json = false }) {
    });
 
    const ok = issues.length === 0;
-   reportCommandGate({
-      ok,
-      command: `slice docs check${only === 'all' ? '' : ` ${only}`}`,
-      findings,
-      data: { target: only, issues },
-      nextSteps: ok ? [] : [
-         `Run "${fixCmd}" to regenerate stale AGENTS.md inventories, types, and event docs.`,
-         `Re-run "slice docs check${only === 'all' ? '' : ` ${only}`}" to confirm zero drift.`
-      ],
-      successMessage: `Documentation is current (${only}).`,
-      json: Boolean(json),
-      setExitCode: false
-   });
+   if (!silent) {
+      reportCommandGate({
+         ok,
+         command: `slice docs check${only === 'all' ? '' : ` ${only}`}`,
+         findings,
+         data: { target: only, issues },
+         nextSteps: ok ? [] : [
+            `Run "${fixCmd}" to regenerate stale AGENTS.md inventories, types, and event docs.`,
+            `Re-run "slice docs check${only === 'all' ? '' : ` ${only}`}" to confirm zero drift.`
+         ],
+         successMessage: `Documentation is current (${only}).`,
+         json: Boolean(json),
+         setExitCode: false
+      });
+   }
 
-   return { ok, issues };
+   return silent ? { ok, issues, findings } : { ok, issues };
 }

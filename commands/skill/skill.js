@@ -108,11 +108,13 @@ function reportCompatibility(manifest, projectRoot) {
   }
 }
 
-async function downloadSkillFiles(manifest, installDir) {
+async function downloadSkillFiles(manifest, installDir, { quiet = false } = {}) {
   const total = manifest.files.length;
   let done = 0;
   const failed = [];
-  const spinner = ora(`Downloading skill 0/${total}`).start();
+  const spinner = quiet || !isInteractive()
+    ? { text: '', stop() {} }
+    : ora(`Downloading skill 0/${total}`).start();
   const worker = async (file) => {
     const url = `${SKILL_REPO_BASE_URL}/${manifest.name}/${file}`;
     const dest = path.join(installDir, file);
@@ -134,15 +136,20 @@ async function downloadSkillFiles(manifest, installDir) {
 
 // Install (or reinstall) the skill. `force` skips the overwrite prompt.
 async function addSkill(options = {}) {
+  const asJson = Boolean(options?.json);
   const projectRoot = getProjectRoot(import.meta.url);
 
   let manifest;
   try {
     manifest = await fetchManifest();
   } catch (error) {
-    Print.error(`Could not load the skill manifest from the docs repository: ${error.message}`);
-    Print.info("Check your internet connection and try again.");
-    return false;
+    return reportAgenticError({
+      command: "slice skill add",
+      code: "skill.manifest-fetch-failed",
+      message: `Could not load the skill manifest from the docs repository: ${error.message}`,
+      fix: "Check your internet connection and re-run \"slice skill add\".",
+      json: asJson
+    });
   }
 
   const installDir = path.join(projectRoot, manifest.installPath);
@@ -150,17 +157,34 @@ async function addSkill(options = {}) {
 
   if (await fs.pathExists(installDir) && !options.force) {
     if (localVersion === manifest.version) {
+      if (asJson) {
+        emitJsonResult({
+          ok: true,
+          command: "slice skill add",
+          summary: { errors: 0, warnings: 0 },
+          findings: [],
+          nextSteps: [],
+          data: {
+            name: manifest.name,
+            version: manifest.version,
+            installPath: manifest.installPath,
+            status: "already-up-to-date"
+          }
+        });
+        return true;
+      }
       Print.info(`Skill '${manifest.name}' v${manifest.version} is already installed and up to date.`);
       Print.commandExample("Reinstall anyway", "slice skill add --force");
       return true;
     }
-    if (!isInteractive()) {
+    if (!isInteractive() || asJson) {
       return failNonInteractive({
         command: "slice skill add",
         reason: localVersion
           ? `Skill '${manifest.name}' v${localVersion} is already installed and replacing it requires confirmation.`
           : `'${manifest.installPath}' already exists and overwriting it requires confirmation.`,
-        fixCommand: "slice skill add --force"
+        fixCommand: `slice skill add --force${asJson ? ' --json' : ''}`,
+        json: asJson
       });
     }
     const { overwrite } = await inquirer.prompt([
@@ -179,13 +203,47 @@ async function addSkill(options = {}) {
     }
   }
 
-  reportCompatibility(manifest, projectRoot);
+  if (!asJson) reportCompatibility(manifest, projectRoot);
 
-  const failed = await downloadSkillFiles(manifest, installDir);
+  const failed = await downloadSkillFiles(manifest, installDir, { quiet: asJson });
   if (failed.length === manifest.files.length) {
-    Print.error("Failed to download the skill — no files were written.");
-    return false;
+    return reportAgenticError({
+      command: "slice skill add",
+      code: "skill.download-failed",
+      message: "Failed to download the skill — no files were written.",
+      fix: "Check your internet connection and re-run \"slice skill add --force\".",
+      json: asJson
+    });
   }
+
+  if (asJson) {
+    const findings = failed.map((file) => ({
+      severity: "warning",
+      code: "skill.file-download-failed",
+      file,
+      line: null,
+      component: null,
+      prop: null,
+      message: `Could not download skill file "${file}".`,
+      fix: "Re-run \"slice skill add --force\" to retry failed files."
+    }));
+    emitJsonResult({
+      ok: true,
+      command: "slice skill add",
+      summary: { errors: 0, warnings: findings.length },
+      findings,
+      nextSteps: ["Reload your agent session to pick up the installed skill."],
+      data: {
+        name: manifest.name,
+        version: manifest.version,
+        installPath: manifest.installPath,
+        downloadedCount: manifest.files.length - failed.length,
+        failedFiles: failed
+      }
+    });
+    return true;
+  }
+
   if (failed.length > 0) {
     Print.warning(`Some files couldn't be downloaded: ${failed.join(", ")}`);
   }
@@ -197,6 +255,7 @@ async function addSkill(options = {}) {
 
 // Update = install the latest, replacing an existing copy without prompting.
 async function updateSkill(options = {}) {
+  const asJson = Boolean(options?.json);
   const projectRoot = getProjectRoot(import.meta.url);
   const installDir = (() => {
     // installPath comes from the manifest; peek at the default so we can report
@@ -204,7 +263,7 @@ async function updateSkill(options = {}) {
     return path.join(projectRoot, ".claude", "skills", "slice-js-developer");
   })();
   const before = readLocalVersion(installDir);
-  if (before) Print.info(`Currently installed: v${before}`);
+  if (before && !asJson) Print.info(`Currently installed: v${before}`);
   return addSkill({ ...options, force: true });
 }
 
@@ -238,6 +297,9 @@ async function statusSkill(options = {}) {
     emitJsonResult({
       ok: true,
       command: "slice skill status",
+      summary: { errors: 0, warnings: 0 },
+      findings: [],
+      nextSteps: status === "outdated" ? ["Run \"slice skill update\" to install the latest skill version."] : [],
       data: {
         name: manifest.name,
         latest: manifest.version,

@@ -12,6 +12,21 @@ import {
     installCommand
 } from '../utils/PackageManager.js';
 import { SLICE_SCRIPTS } from '../utils/sliceScripts.js';
+import { isInteractive } from '../utils/tty.js';
+import { reportAgenticError } from '../utils/DiagnosticReporter.js';
+
+function startSpinner(text, quiet = false) {
+    if (quiet || !isInteractive()) {
+        return {
+            text,
+            succeed() {},
+            warn() {},
+            fail() {},
+            stop() {}
+        };
+    }
+    return ora(text).start();
+}
 
 // Import ComponentRegistry class from getComponent
 import { ComponentRegistry } from '../getComponent/getComponent.js';
@@ -198,7 +213,7 @@ export default async function initializeProject(options = {}) {
         await ensureProjectManifest(projectRoot, packageManager);
         await ensureGitignore(projectRoot);
 
-        const fwSpinner = ora('Ensuring latest Slice framework...').start();
+        const fwSpinner = startSpinner('Ensuring latest Slice framework...');
         let latestVersion = null;
         let installedVersion = null;
         let sliceBaseDir;
@@ -245,17 +260,20 @@ export default async function initializeProject(options = {}) {
                 fwSpinner.warn('Install did not run; using the slicejs-web-framework already in this project');
             } else {
                 fwSpinner.fail('Failed to install slicejs-web-framework');
-                Print.error(`slice init: ${err.message}`);
                 const retry = installCommand(packageManager, latestVersion ? `slicejs-web-framework@${latestVersion}` : 'slicejs-web-framework');
-                Print.info(`Retry with: ${retry}`);
-                return;
+                return reportAgenticError({
+                    command: 'slice init',
+                    code: 'init.framework-install-failed',
+                    message: `Failed to install slicejs-web-framework: ${err.message}`,
+                    fix: `Retry with: ${retry}`
+                });
             }
         }
 
         // 0b. INSTALL THE CLI LOCALLY (devDependency) so the generated scripts
         // (`npm run dev` → `slice dev`) resolve via local delegation to a version
         // pinned per project, as the docs recommend.
-        const cliSpinner = ora('Installing slicejs-cli as devDependency...').start();
+        const cliSpinner = startSpinner('Installing slicejs-cli as devDependency...');
         try {
             const cliPkgPath = getPath(import.meta.url, 'node_modules', 'slicejs-cli', 'package.json');
             const currentCliVersion = getRunningCliVersion();
@@ -287,13 +305,17 @@ export default async function initializeProject(options = {}) {
             if (fs.existsSync(path.join(destinationApi, 'index.js'))) throw new Error(`api/index.js already exists: ${path.join(destinationApi, 'index.js')}`);
             if (fs.existsSync(destinationSrc)) throw new Error(`The "src" directory already exists: ${destinationSrc}`);
         } catch (error) {
-            Print.error(`Validating destination directories: ${error.message}`);
             Print.stack(error);
-            return;
+            return reportAgenticError({
+                command: 'slice init',
+                code: 'init.destination-exists',
+                message: `Validating destination directories failed: ${error.message}`,
+                fix: 'Initialize in an empty directory or pass a new project name: slice init <new-name> -y'
+            });
         }
 
-        // 1. COPY ONLY api/index.js — el resto se importa desde el paquete
-        const apiSpinner = ora('Creating api/index.js...').start();
+        // 1. COPY ONLY api/index.js — the rest is imported from the framework package
+        const apiSpinner = startSpinner('Creating api/index.js...');
         try {
             const srcIndex = path.join(apiDir, 'index.js');
             if (!fs.existsSync(srcIndex)) throw new Error(`api/index.js not found: ${srcIndex}`);
@@ -302,13 +324,18 @@ export default async function initializeProject(options = {}) {
             apiSpinner.succeed('api/index.js created successfully');
         } catch (error) {
             apiSpinner.fail('Error creating api/index.js');
-            Print.error(error.message);
             Print.stack(error);
-            return;
+            return reportAgenticError({
+                command: 'slice init',
+                code: 'init.api-copy-failed',
+                file: 'api/index.js',
+                message: `Error creating api/index.js: ${error.message}`,
+                fix: 'Verify slicejs-web-framework installed cleanly and re-run "slice init".'
+            });
         }
 
         // 2. CREATE BASIC SRC STRUCTURE (without copying Visual components)
-        const srcSpinner = ora('Creating src structure...').start();
+        const srcSpinner = startSpinner('Creating src structure...');
         try {
             if (!fs.existsSync(srcDir)) throw new Error(`src folder not found: ${srcDir}`);
 
@@ -354,14 +381,19 @@ export default async function initializeProject(options = {}) {
             srcSpinner.succeed('Source structure created successfully');
         } catch (error) {
             srcSpinner.fail('Error creating source structure');
-            Print.error(error.message);
             Print.stack(error);
-            return;
+            return reportAgenticError({
+                command: 'slice init',
+                code: 'init.src-copy-failed',
+                file: 'src',
+                message: `Error creating source structure: ${error.message}`,
+                fix: 'Check directory permissions and verify slicejs-web-framework installed cleanly.'
+            });
         }
 
         // 3. DOWNLOAD ALL VISUAL COMPONENTS FROM OFFICIAL REPOSITORY
         let visualResults = [];
-        const componentsSpinner = ora('Loading component registry...').start();
+        const componentsSpinner = startSpinner('Loading component registry...');
         try {
             const registry = new ComponentRegistry();
             await registry.loadRegistry();
@@ -402,7 +434,7 @@ export default async function initializeProject(options = {}) {
 
         // 3b. DOWNLOAD STARTER SERVICE COMPONENTS FROM OFFICIAL REPOSITORY
         let serviceResults = [];
-        const serviceSpinner = ora('Installing starter Service components...').start();
+        const serviceSpinner = startSpinner('Installing starter Service components...');
         try {
             const registry = new ComponentRegistry();
             await registry.loadRegistry();
@@ -436,7 +468,7 @@ export default async function initializeProject(options = {}) {
         }
 
         // 4. CONFIGURE SCRIPTS IN PROJECT package.json
-        const pkgSpinner = ora('Configuring npm scripts...').start();
+        const pkgSpinner = startSpinner('Configuring npm scripts...');
         try {
             const projectRoot = getProjectRoot(import.meta.url);
             const pkgPath = getPath(import.meta.url, 'package.json');
@@ -496,7 +528,7 @@ export default async function initializeProject(options = {}) {
         }
 
         // 5. SEED THE AGENT DOCUMENTATION
-        const docsSpinner = ora('Documenting the project for agents...').start();
+        const docsSpinner = startSpinner('Documenting the project for agents...');
         try {
             await generateDocs({ projectRoot, target: 'all' });
             docsSpinner.succeed('AGENTS.md, category guides, types and event docs created');
@@ -513,6 +545,10 @@ export default async function initializeProject(options = {}) {
             Print.warning(`${failedCount} component${suffix} failed to install. Retry with "${packageManager} run get -- <name>".`);
         }
 
+        const setupLintHint = packageManager === 'pnpm'
+            ? 'pnpm exec slice setup lint --with-types'
+            : 'npx slicejs-cli setup lint --with-types';
+
         Print.success(`Project initialized in ${projectName}/`);
         Print.newLine();
         Print.title('Next steps');
@@ -521,11 +557,17 @@ export default async function initializeProject(options = {}) {
         console.log(`  ${packageManager} run browse                  Browse registry components`);
         console.log(`  ${packageManager} run get -- Button           Add a component`);
         console.log(`  ${packageManager} run sync                    Update installed components`);
-        console.log('  npx slicejs-cli setup lint --with-types     ESLint, type checking and generated types');
+        console.log(`  ${setupLintHint}   ESLint, type checking and generated types`);
+        return true;
 
     } catch (error) {
-        Print.error(`Unexpected error initializing project: ${error.message}`);
         Print.stack(error);
+        return reportAgenticError({
+            command: 'slice init',
+            code: 'init.unexpected-error',
+            message: `Unexpected error initializing project: ${error.message}`,
+            fix: 'Re-run with SLICE_DEBUG=1 to inspect the stack trace.'
+        });
     }
 }
 

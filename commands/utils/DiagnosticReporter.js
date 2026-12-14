@@ -113,7 +113,8 @@ export function reportAgenticError({
   component = null,
   message,
   fix = null,
-  json = false
+  json = false,
+  setExitCode = true
 }) {
   const finding = {
     severity: 'error',
@@ -138,7 +139,7 @@ export function reportAgenticError({
   } else {
     console.error(formatAgenticIssue(finding));
   }
-  process.exitCode = 1;
+  if (setExitCode) process.exitCode = 1;
   return false;
 }
 

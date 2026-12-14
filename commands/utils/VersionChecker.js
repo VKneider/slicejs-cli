@@ -155,13 +155,20 @@ class VersionChecker {
     const cliCmp = this.compareVersions(current?.cli, latest?.cli);
     const frameworkCmp = this.compareVersions(current?.framework, latest?.framework);
 
+    const cliInfo = current?.cli ? { current: current.cli, latest: latest?.cli || null, status: formatStatus(cliCmp) } : null;
+    const frameworkInfo = current?.framework
+      ? { current: current.framework, latest: latest?.framework || null, status: formatStatus(frameworkCmp) }
+      : null;
+
     const payload = {
       ok: Boolean(current),
       command: 'slice version',
-      cli: current?.cli ? { current: current.cli, latest: latest?.cli || null, status: formatStatus(cliCmp) } : null,
-      framework: current?.framework
-        ? { current: current.framework, latest: latest?.framework || null, status: formatStatus(frameworkCmp) }
-        : null
+      summary: { errors: current ? 0 : 1, warnings: 0 },
+      findings: [],
+      nextSteps: [],
+      data: { cli: cliInfo, framework: frameworkInfo },
+      cli: cliInfo,
+      framework: frameworkInfo
     };
 
     if (options.json) {

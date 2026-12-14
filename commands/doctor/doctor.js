@@ -785,6 +785,7 @@ export default async function runDiagnostics(options = {}) {
             ok: issues === 0,
             command: 'slice doctor',
             summary: {
+                errors: blocking.length,
                 passed,
                 warnings,
                 failures: issues,
@@ -872,9 +873,9 @@ export default async function runDiagnostics(options = {}) {
 
         if (blocking.length > 0) {
             Print.newLine();
-            console.log(chalk.red.bold(`Errors (blocking — ${blocking.length})`));
+            console.error(chalk.red.bold(`Errors (blocking — ${blocking.length})`));
             for (const finding of blocking) {
-                console.log(formatAgenticIssue(finding));
+                console.error(formatAgenticIssue(finding));
             }
         }
 

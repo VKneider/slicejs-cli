@@ -6,8 +6,9 @@ import traverse from '@babel/traverse';
 import { getSrcPath, getComponentsJsPath, getConfigPath, getPath } from '../PathHelper.js';
 
 export default class DependencyAnalyzer {
-  constructor(moduleUrl) {
+  constructor(moduleUrl, options = {}) {
     this.moduleUrl = moduleUrl;
+    this.silent = Boolean(options.silent);
     this.componentsPath = path.dirname(getComponentsJsPath(moduleUrl));
     this.frameworkComponentsPath = getPath(moduleUrl, 'node_modules', 'slicejs-web-framework', 'Slice', 'Components', 'Structural');
     this.routesPath = getSrcPath(moduleUrl, 'routes.js');
@@ -16,11 +17,28 @@ export default class DependencyAnalyzer {
     this.components = new Map();
     this.routes = new Map();
     this.dependencyGraph = new Map();
+    this.warnings = [];
 
     // Dynamic slice.build() calls found while parsing component files. They are
     // collected and reported as one line instead of one warning per call.
     this.dynamicBuildCalls = [];
     this.dynamicBuildKeys = new Set();
+  }
+
+  recordWarning({ code = 'bundle.analysis-warning', file = null, line = null, component = null, message, fix = null }) {
+    this.warnings.push({
+      severity: 'warning',
+      code,
+      file,
+      line,
+      component,
+      prop: null,
+      message,
+      fix
+    });
+    if (!this.silent) {
+      console.warn(message);
+    }
   }
 
   /**
@@ -49,7 +67,9 @@ export default class DependencyAnalyzer {
       routes: Array.from(this.routes.values()),
       dependencyGraph: this.dependencyGraph,
       routeGroups: this.routeGroups,
-      metrics
+      metrics,
+      warnings: this.warnings,
+      dynamicBuildCalls: this.dynamicBuildCalls
     };
   }
 
@@ -67,10 +87,17 @@ export default class DependencyAnalyzer {
       .map(({ file, line }) => `${file}${line ? `:${line}` : ''}`)
       .join(', ');
 
-    console.warn(
+    const message =
       `! ${count} dynamic slice.build() call${plural} cannot be bundled (runtime-only): ${locations}. ` +
-      'Use a string literal or a resolvable constant to bundle them.'
-    );
+      'Use a string literal or a resolvable constant to bundle them.';
+
+    this.recordWarning({
+      code: 'bundle.dynamic-build',
+      file: this.dynamicBuildCalls[0]?.file || null,
+      line: this.dynamicBuildCalls[0]?.line ?? null,
+      message,
+      fix: 'Replace dynamic slice.build(expr) names with string literals or top-level constants so they are included in production bundles.'
+    });
   }
 
   /**
@@ -549,7 +576,12 @@ export default class DependencyAnalyzer {
       const baseDir = path.dirname(fromFilePath);
       const resolvedPath = resolveImportPath(importPath, baseDir);
       if (!resolvedPath) {
-        console.warn(`Cannot resolve import for MultiRoute routes: ${importPath}`);
+        analyzer.recordWarning({
+          code: 'bundle.multiroute-import-unresolved',
+          file: fromFilePath ? path.basename(fromFilePath) : null,
+          message: `Cannot resolve import "${importPath}" for MultiRoute routes in ${fromFilePath ? path.basename(fromFilePath) : 'component'}.`,
+          fix: `Verify "${importPath}" resolves to a local module relative to ${fromFilePath ? path.basename(fromFilePath) : 'the component'}.`
+        });
         return null;
       }
 
@@ -614,7 +646,12 @@ export default class DependencyAnalyzer {
         resolveImportedValue.cache.set(cacheKey, exportNode || null);
         return exportNode || null;
       } catch (error) {
-        console.warn(`Error resolving import ${importPath}: ${error.message}`);
+        analyzer.recordWarning({
+          code: 'bundle.import-parse-failed',
+          file: fromFilePath ? path.basename(fromFilePath) : null,
+          message: `Error resolving import ${importPath} from ${fromFilePath ? path.basename(fromFilePath) : 'component'}: ${error.message}`,
+          fix: `Fix the syntax error in "${importPath}" and re-run "slice build".`
+        });
         resolveImportedValue.cache.set(cacheKey, null);
         return null;
       }
@@ -780,7 +817,13 @@ export default class DependencyAnalyzer {
         }
       });
     } catch (error) {
-      console.warn(`Error parsing component: ${error.message}`);
+      this.recordWarning({
+        code: 'bundle.component-parse-failed',
+        file: componentLabel || null,
+        line: error?.loc?.line ?? null,
+        message: `Error parsing component ${componentLabel || '(unknown)'}: ${error.message}`,
+        fix: `Fix the JavaScript syntax error in ${componentLabel || 'the component'} and re-run "slice build".`
+      });
     }
 
     return dependencies;

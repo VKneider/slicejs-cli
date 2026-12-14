@@ -18,7 +18,7 @@ export default class Print {
    }
 
    static warning(message) {
-      console.log(`${chalk.yellow('!')} ${message}`);
+      console.error(`${chalk.yellow('!')} ${message}`);
    }
 
    static info(message) {
@@ -136,7 +136,8 @@ export default class Print {
       };
       const icon = icons[status] || '•';
       const color = colors[status] || chalk.white;
-      console.log(color(`${icon} ${message || status}`));
+      const write = status === 'error' ? console.error : console.log;
+      write(color(`${icon} ${message || status}`));
    }
 
    static checkingPort(port) {

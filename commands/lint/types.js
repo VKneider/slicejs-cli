@@ -26,7 +26,7 @@ export async function usesGeneratedTypes(projectRoot) {
  * Regenerate the declarations in place.
  * @returns {Promise<{status: 'created'|'updated'|'unchanged'|'skipped', file?: string, components?: number}>}
  */
-export async function refreshGeneratedTypes(projectRoot, output = DEFAULT_TYPES_OUTPUT) {
+export async function refreshGeneratedTypes(projectRoot, output = DEFAULT_TYPES_OUTPUT, options = {}) {
   if (!await usesGeneratedTypes(projectRoot)) {
     return { status: 'skipped' };
   }
@@ -39,8 +39,14 @@ export async function refreshGeneratedTypes(projectRoot, output = DEFAULT_TYPES_
 
   const file = path.isAbsolute(output) ? output : path.join(projectRoot, output);
   const before = await fs.readFile(file, 'utf8').catch(() => null);
+  const warnings = [];
 
-  const result = await generateTypesFile({ projectRoot, outputPath: file });
+  const result = await generateTypesFile({
+    projectRoot,
+    outputPath: file,
+    silent: Boolean(options.silent),
+    warnings
+  });
   const after = await fs.readFile(file, 'utf8').catch(() => null);
 
   // Without this the declarations exist but `slice typecheck` has nothing to
@@ -53,7 +59,8 @@ export async function refreshGeneratedTypes(projectRoot, output = DEFAULT_TYPES_
     components: result.componentsProcessed,
     jsconfig: jsconfig.mode,
     jsconfigReason: jsconfig.reason,
-    jsconfigError: jsconfig.errorMessage
+    jsconfigError: jsconfig.errorMessage,
+    warnings
   };
 }
 

@@ -124,7 +124,7 @@ async function copySliceConfig(options = {}) {
  * self-contained bundle; resolution is done from the *project* root so the
  * project's installed framework is used (following pnpm symlinks to the real file).
  */
-async function copyFrameworkRuntime() {
+async function copyFrameworkRuntime({ silent = false, findings = null } = {}) {
   const projectRoot = getProjectRoot(import.meta.url);
   try {
     const projectRequire = createRequire(path.join(projectRoot, 'package.json'));
@@ -135,10 +135,26 @@ async function copyFrameworkRuntime() {
     await fs.copy(frameworkEntry, distSlice);
 
     const stat = await fs.stat(distSlice);
-    Print.success(`Framework runtime copied (${(stat.size / 1024).toFixed(1)} KB)`);
+    if (!silent) Print.success(`Framework runtime copied (${(stat.size / 1024).toFixed(1)} KB)`);
+    return stat.size;
   } catch (error) {
-    Print.warning(`Could not bundle framework runtime into dist: ${error.message}`);
-    Print.warning('Production servers that serve /Slice/Slice.js from dist may 404 until this is resolved.');
+    if (Array.isArray(findings)) {
+      findings.push({
+        severity: 'warning',
+        code: 'build.framework-runtime-missing',
+        file: 'dist/Slice/Slice.js',
+        line: null,
+        component: null,
+        prop: null,
+        message: `Could not bundle framework runtime into dist: ${error.message}`,
+        fix: 'Reinstall project dependencies so "slicejs-web-framework" resolves from package.json.'
+      });
+    }
+    if (!silent) {
+      Print.warning(`Could not bundle framework runtime into dist: ${error.message}`);
+      Print.warning('Production servers that serve /Slice/Slice.js from dist may 404 until this is resolved.');
+    }
+    return 0;
   }
 }
 
@@ -186,17 +202,19 @@ function recordDegradation(entry) {
  * Prints what fell back, if anything.
  * @returns {boolean} true when the build was fully optimized
  */
-function reportDegradations() {
+function reportDegradations({ silent = false } = {}) {
   if (degradations.length === 0) return true;
 
-  Print.newLine();
-  Print.error(`${degradations.length} file(s) could not be optimized and were copied unoptimized:`);
-  for (const { file, reason } of degradations) {
-    console.log(`  • ${file}: ${reason}`);
+  if (!silent) {
+    Print.newLine();
+    Print.error(`${degradations.length} file(s) could not be optimized and were copied unoptimized:`);
+    for (const { file, reason } of degradations) {
+      console.error(`  • ${file}: ${reason}`);
+    }
+    Print.newLine();
+    Print.info('These files ship as-is: unminified, comments and all. Fix the cause, or');
+    Print.info('pass --allow-unoptimized to accept it and let the build succeed.');
   }
-  Print.newLine();
-  Print.info('These files ship as-is: unminified, comments and all. Fix the cause, or');
-  Print.info('pass --allow-unoptimized to accept it and let the build succeed.');
   return false;
 }
 
@@ -264,7 +282,9 @@ async function processFile(srcFilePath, distFilePath, options) {
     // Copying the source through keeps the build usable, but the file ships
     // unoptimized — and this used to be the whole story: a red line in the
     // middle of a green build. Record it so the build can report and fail on it.
-    Print.error(`Processing ${fileName}: ${error.message}`);
+    if (!options?.silent) {
+      Print.error(`Processing ${path.relative(getSrcPath(import.meta.url), srcFilePath) || fileName}: ${error.message}`);
+    }
     recordDegradation({
       file: path.relative(getSrcPath(import.meta.url), srcFilePath) || fileName,
       reason: error.message
@@ -383,7 +403,7 @@ async function minifyHTML(srcPath, distPath, options = {}) {
 /**
  * Generates build statistics
  */
-async function generateBuildStats(srcDir, distDir) {
+async function generateBuildStats(srcDir, distDir, { silent = false } = {}) {
   const getDirectorySize = async (dirPath) => {
     let totalSize = 0;
     const items = await fs.readdir(dirPath);
@@ -405,16 +425,19 @@ async function generateBuildStats(srcDir, distDir) {
   try {
     const srcSize = await getDirectorySize(srcDir);
     const distSize = await getDirectorySize(distDir);
-    const savings = Math.round(((srcSize - distSize) / srcSize) * 100);
+    const savings = srcSize > 0 ? Math.round(((srcSize - distSize) / srcSize) * 100) : 0;
     
-    Print.newLine();
-    Print.subtitle('Build size');
-    console.log(`  Source: ${(srcSize / 1024).toFixed(1)} KB`);
-    console.log(`  Built:  ${(distSize / 1024).toFixed(1)} KB`);
-    console.log(`  Saved:  ${savings}% smaller`);
-    
+    if (!silent) {
+      Print.newLine();
+      Print.subtitle('Build size');
+      console.log(`  Source: ${(srcSize / 1024).toFixed(1)} KB`);
+      console.log(`  Built:  ${(distSize / 1024).toFixed(1)} KB`);
+      console.log(`  Saved:  ${savings}% smaller`);
+    }
+    return { srcBytes: srcSize, distBytes: distSize, savingsPercent: savings };
   } catch (error) {
-    Print.warning('Could not generate build statistics');
+    if (!silent) Print.warning(`Could not generate build statistics: ${error.message}`);
+    return null;
   }
 }
 
@@ -441,27 +464,36 @@ async function analyzeBuild() {
  */
 export default async function buildProduction(options = {}) {
   resetDegradations();
+  const silent = Boolean(options.silent);
+  const findings = [];
+  const reportOut = (payload) => {
+    if (typeof options.onResult === 'function') {
+      options.onResult(payload);
+    }
+  };
 
   try {
-    Print.title('Building for production');
-    Print.newLine();
+    if (!silent) {
+      Print.title('Building for production');
+      Print.newLine();
+    }
     
     const srcDir = getSrcPath(import.meta.url);
     const distDir = getDistPath(import.meta.url);
-    const processOptions = { ...options, fileCount: 0 };
+    const processOptions = { ...options, silent, verbose: Boolean(options.verbose && !silent), fileCount: 0 };
     
     if (!await fs.pathExists(srcDir)) {
-      throw new Error('Source directory not found. Run "slice init" first.');
+      throw new Error('Source directory (/src) not found. Run "slice init -y" first.');
     }
 
     await verifySliceFiles(srcDir);
-    Print.success('Project files verified');
+    if (!silent) Print.success('Project files verified');
 
     // Clean dist directory
     if (await fs.pathExists(distDir)) {
       if (!options.skipClean) {
         await fs.remove(distDir);
-        Print.success('Cleaned dist/');
+        if (!silent) Print.success('Cleaned dist/');
       }
     }
     
@@ -469,32 +501,58 @@ export default async function buildProduction(options = {}) {
     await copySliceConfig(processOptions);
 
     // Process files
-    Print.info('Optimizing source files...');
+    if (!silent) Print.info('Optimizing source files...');
     await processDirectory(srcDir, distDir, srcDir, processOptions);
-    Print.success(`Optimized ${processOptions.fileCount} files`);
+    if (!silent) Print.success(`Optimized ${processOptions.fileCount} files`);
 
     // Make dist self-contained: the framework runtime the app imports at
     // /Slice/Slice.js must live under dist so it ships with serverless deploys.
-    await copyFrameworkRuntime();
+    await copyFrameworkRuntime({ silent, findings });
 
     await verifyBuildIntegrity(distDir);
-    Print.success('Build integrity verified');
+    if (!silent) Print.success('Build integrity verified');
 
     const envKeys = await writeSliceEnv(distDir, getProjectRoot(import.meta.url));
-    Print.success(`Public env generated (${envKeys} key(s))`);
+    if (!silent) Print.success(`Public env generated (${envKeys} key(s))`);
 
-    await generateBuildStats(srcDir, distDir);
+    const sizeStats = await generateBuildStats(srcDir, distDir, { silent });
 
-    const fullyOptimized = reportDegradations();
+    const fullyOptimized = reportDegradations({ silent });
+    for (const { file, reason } of degradations) {
+      findings.push({
+        severity: options.allowUnoptimized ? 'warning' : 'error',
+        code: 'build.optimization-failed',
+        file,
+        line: null,
+        component: null,
+        prop: null,
+        message: `${file}: ${reason}`,
+        fix: `Fix the syntax/minification error in ${file} (or pass --allow-unoptimized to ship it as-is).`
+      });
+    }
+
     if (!fullyOptimized && !options.allowUnoptimized) {
-      Print.error('Build failed: not every file could be optimized (see above).');
+      if (!silent) Print.error('Build failed: not every file could be optimized (see above).');
+      reportOut({ ok: false, fileCount: processOptions.fileCount, envKeys, sizeStats, findings });
       return false;
     }
 
+    reportOut({ ok: true, fileCount: processOptions.fileCount, envKeys, sizeStats, findings });
     return true;
 
   } catch (error) {
-    Print.error(`Build failed: ${error.message}`);
+    findings.push({
+      severity: 'error',
+      code: 'build.production-failed',
+      file: null,
+      line: null,
+      component: null,
+      prop: null,
+      message: error.message,
+      fix: 'Inspect the build error above and re-run "slice doctor && slice build".'
+    });
+    if (!silent) Print.error(`Build failed: ${error.message}`);
+    reportOut({ ok: false, fileCount: 0, envKeys: 0, sizeStats: null, findings });
     return false;
   }
 }
