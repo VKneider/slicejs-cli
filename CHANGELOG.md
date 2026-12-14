@@ -17,12 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `update()` (skipping persistent `MultiRoute` shells and registry components).
 - `slice doctor --json`: emits machine-readable `{ ok, summary, checks, findings, nextSteps }` output.
 - Unified agentic diagnostic layer (`commands/utils/DiagnosticReporter.js` + `commands/utils/tty.js`):
-  - `--json` support across `docs check`, `seo check`, `seo images`, `translator check`, `export --check/--dry-run`, `lint`, `typecheck`, `browse`, `skill status`, `build info`, and `version` (`--offline`).
+  - `--json` support across `init`, `docs check`, `docs generate`, `types generate`, `component create/delete`, `build`, `build info`, `seo check`, `seo images`, `translator init`, `translator check`, `export --check/--dry-run`, `lint`, `typecheck`, `browse`, `skill status`, `sync`, and `version` (`--offline`), with subcommand `--json` inheritance.
   - Automatic non-TTY fail-fast (`[cli.non-interactive]` + exact copy-pasteable flag command) on interactive prompts (`init`, `component create`, `component delete`, `get`, `sync`, `skill add`).
   - Accurate non-zero exit codes whenever a command returns `false` or fails (`runWithVersionCheck`), and update notices routed to `stderr` + suppressed during `--json`/`--stdout`/non-TTY/CI runs.
   - 1-based line numbers captured in `slice translator check` (`scanHtml`, `scanJs`, `scanRawHrefEntries`, `scanContentCalls`).
+- Smart component sync & lockfile (`slice-components.lock.json`):
+  - `slice get` and `slice sync` automatically write/update `slice-components.lock.json` with LF-normalized SHA-256 file and content hashes.
+  - 5-state sync classification (`up-to-date`, `update-available`, `local-modified`, `conflict`, `diverged`) with `// slice-local:` marker detection and graceful fallback when `registry-manifest.json` returns 404.
+  - New `slice sync` / `slice registry sync` modes: `--check [--json]` (read-only status + `recentChanges`), `--diff [component] [--json]` (compact upstream diff preview), `-y / --yes` (updates untouched `update-available` components while preserving local modifications), `--force` (overwrites local modifications), and `--include-service`.
 
 ### Fixed
+
+- `cssScope` no longer splits commas inside CSS functional pseudo-classes (`:is()`, `:where()`, `:not()`), eliminating false `[css.unscoped-selector]` warnings.
+- Hardened dev server (`slice dev`) child-process shutdown on Windows signals and exit so orphaned processes do not linger.
 
 - `slice docs check` (and the `slice build` docs drift gate) now normalizes CRLF vs LF line endings when comparing generated `AGENTS.md`, `components.js`, `.d.ts`, and `docs/events/*` files, preventing false `[docs.drift]` build failures on Windows checkouts (`core.autocrlf=true`).
 - `slice types generate`, `slice doctor`, and `slice build` now statically resolve `static props` metadata from top-level `const` bindings, `Object.freeze(...)`, spreads, shorthands, computed keys, member access, `Object.keys`/`Object.values`, pure array transforms (`concat`/`map`/`flatMap` with template literals), union `type` arrays (e.g. `type: ['string', 'object']` → `string | Record<string, unknown>`), and relative `export const` / `export default` / `export *` re-export chains instead of degrading them to `any` and emitting false `[prop.computed-metadata]` warnings. Genuinely dynamic expressions and mutable `let`/`var` bindings still report `[prop.computed-metadata]`.
