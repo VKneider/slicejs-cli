@@ -232,6 +232,8 @@ export async function generateAgents({ projectRoot, catalog }) {
    return { files: [...files.keys()] };
 }
 
+const normalizeEol = (text) => String(text ?? '').replace(/\r\n/g, '\n');
+
 export async function checkAgents({ projectRoot, catalog }) {
    const issues = [];
    const expected = await expectedAgentsFiles({ projectRoot, catalog });
@@ -242,7 +244,7 @@ export async function checkAgents({ projectRoot, catalog }) {
          continue;
       }
       const actual = await fs.readFile(filePath, 'utf8');
-      if (actual !== content) {
+      if (normalizeEol(actual) !== normalizeEol(content)) {
          issues.push(`outdated ${path.relative(projectRoot, filePath).replace(/\\/g, '/')}`);
       }
    }

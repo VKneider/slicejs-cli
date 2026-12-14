@@ -210,3 +210,33 @@ test('event docs group by namespace and ignore specs/tests', async () => {
       await cleanupTestProject(root);
    }
 });
+
+test('checkDocs ignores CRLF vs LF line-ending differences on Windows checkouts', async () => {
+   const root = await project();
+   try {
+      await generateDocs({ projectRoot: root, target: 'all' });
+
+      const generatedFiles = [
+         path.join(root, 'AGENTS.md'),
+         path.join(root, 'src', 'Components', 'components.js'),
+         path.join(root, 'src', 'slice-build.generated.d.ts'),
+         path.join(root, 'src', 'slice-runtime.generated.d.ts'),
+         path.join(root, 'src', 'slice-events.generated.js'),
+         path.join(root, 'docs', 'events', 'index.md'),
+         path.join(root, 'docs', 'events', 'diagram.mmd'),
+         path.join(root, 'docs', 'events', 'diagram.html'),
+      ];
+      for (const file of generatedFiles) {
+         if (await fs.pathExists(file)) {
+            const lf = (await fs.readFile(file, 'utf8')).replace(/\r\n/g, '\n');
+            await fs.writeFile(file, lf.replace(/\n/g, '\r\n'), 'utf8');
+         }
+      }
+
+      const result = await checkDocs({ projectRoot: root, target: 'all' });
+      assert.equal(result.ok, true, `unexpected drift: ${result.issues.join(', ')}`);
+      assert.deepEqual(result.issues, []);
+   } finally {
+      await cleanupTestProject(root);
+   }
+});

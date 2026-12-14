@@ -65,6 +65,8 @@ export async function generateDocs({ projectRoot, target = 'all', outputPath }) 
    return { written };
 }
 
+const normalizeEol = (text) => String(text ?? '').replace(/\r\n/g, '\n');
+
 async function checkTypes({ projectRoot }) {
    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-docs-check-'));
    const issues = [];
@@ -81,8 +83,8 @@ async function checkTypes({ projectRoot }) {
             issues.push(`missing ${path.relative(projectRoot, actualPath).replace(/\\/g, '/')}`);
             continue;
          }
-         const expected = await fs.readFile(expectedPath, 'utf8');
-         const actual = await fs.readFile(actualPath, 'utf8');
+         const expected = normalizeEol(await fs.readFile(expectedPath, 'utf8'));
+         const actual = normalizeEol(await fs.readFile(actualPath, 'utf8'));
          if (expected !== actual) {
             issues.push(`outdated ${path.relative(projectRoot, actualPath).replace(/\\/g, '/')}`);
          }

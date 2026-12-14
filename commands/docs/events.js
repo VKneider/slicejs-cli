@@ -441,6 +441,8 @@ export async function generateEventDocs({ projectRoot }) {
    return { files: [...files.keys()] };
 }
 
+const normalizeEol = (text) => String(text ?? '').replace(/\r\n/g, '\n');
+
 export async function checkEventDocs({ projectRoot }) {
    const { files } = await buildEventDocs({ projectRoot });
    const issues = [];
@@ -451,7 +453,9 @@ export async function checkEventDocs({ projectRoot }) {
          continue;
       }
       const actual = await fs.readFile(filePath, 'utf8');
-      if (actual !== content) issues.push(`outdated ${path.relative(projectRoot, filePath).replace(/\\/g, '/')}`);
+      if (normalizeEol(actual) !== normalizeEol(content)) {
+         issues.push(`outdated ${path.relative(projectRoot, filePath).replace(/\\/g, '/')}`);
+      }
    }
 
    const outDir = path.join(projectRoot, 'docs', 'events');
