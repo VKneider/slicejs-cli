@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.7.0] - 2026-12-14
+
 ### Added
 
 - `slice doctor` and `slice build` AST validation (`componentAudit` + `ProjectValidation`) now report:
@@ -456,7 +458,8 @@ scripts keep working.
 - **`slice update` / `slice upgrade` commands**: Removed from CLI and documentation.
 - **`postinstall` lifecycle hook**: `post.js` deleted, `"postinstall"` script removed from `package.json`.
 
-[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.6.2...HEAD
+[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.7.0...HEAD
+[4.7.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.7.0
 [4.6.2]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.6.2
 [4.6.1]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.6.1
 [4.6.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.6.0
