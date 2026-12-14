@@ -31,7 +31,7 @@ export function findUnscopedSelectors(css, tag) {
   const tagBoundaryRe = new RegExp(`(^|[\\s>+~])${escapedTag}(?=$|[\\s.:#\\[>+~])`);
 
   const isScoped = (selector) => {
-    const parts = selector.split(',').map((part) => part.trim()).filter(Boolean);
+    const parts = splitTopLevelSelectors(selector);
     if (parts.length === 0) return true;
     return parts.every((part) => {
       if (part.startsWith(':host')) return true;
@@ -77,6 +77,36 @@ export function findUnscopedSelectors(css, tag) {
 
   walk(clean);
   return unscoped;
+}
+
+function splitTopLevelSelectors(selector) {
+  const parts = [];
+  let depthParen = 0;
+  let depthBracket = 0;
+  let quote = null;
+  let start = 0;
+
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i];
+    if (quote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '(') { depthParen += 1; continue; }
+    if (ch === ')') { depthParen = Math.max(0, depthParen - 1); continue; }
+    if (ch === '[') { depthBracket += 1; continue; }
+    if (ch === ']') { depthBracket = Math.max(0, depthBracket - 1); continue; }
+    if (ch === ',' && depthParen === 0 && depthBracket === 0) {
+      const part = selector.slice(start, i).trim();
+      if (part) parts.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = selector.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
 }
 
 function findClosingBrace(text, openIndex) {

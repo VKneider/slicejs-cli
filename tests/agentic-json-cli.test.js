@@ -105,10 +105,12 @@ test('Print.warning writes to stderr rather than stdout so JSON pipelines stay c
   assert.match(errs[1], /boom/);
 });
 
-test('cssScope recognizes theme-prefixed component selectors as scoped', () => {
+test('cssScope recognizes theme-prefixed and functional :is()/:where() component selectors as scoped', () => {
   const css = `
     html[data-slice-theme='Dark'] slice-landingview .story-panel.is-after { color: #fff; }
     html[data-slice-theme='light'] slice-landingview, slice-landingview .card { display: grid; }
+    slice-landingview .item > :is(p, ul, ol, pre) { margin: 0; }
+    slice-landingview :where(.a, .b):not(.c, .d) { color: inherit; }
     .unscoped-global { margin: 0; }
   `;
   const unscoped = findUnscopedSelectors(css, 'slice-landingview');
