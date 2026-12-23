@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     5.0 MB to 1.15 MB, -77%).
   - `rebalanceBundlesByBudget` merges the two smallest bundles instead of snowballing overflow
     routes into a single tail mega-bundle, and `per-route` builds preserve one lazy chunk per route.
+  - Oversized `shared-core` bundles (>450 KB unminified source) are automatically split into bounded
+    `shared-core--pN` chunks while rewriting every referencing route bundle's `dependencies` list
+    (e.g., `slicejs-components`'s 1.15 MB `shared-core` splits into 7 ~180–226 KB chunks with 0
+    dangling or orphan references).
 
 ## [4.7.0] - 2026-12-14
 

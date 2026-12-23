@@ -27,7 +27,14 @@ slicejs-cli/
 │   │   └── hosts/                     # one strategy preset per host
 │   ├── utils/
 │   │   ├── PathHelper.js              # Path resolution (critical)
-│   │   ├── bundling/BundleGenerator.js
+│   │   ├── bundling/
+│   │   │   ├── BundleGenerator.js     # Orchestrator & backward-compatible facade
+│   │   │   ├── DependencyAnalyzer.js  # Static AST route/component graph analyzer
+│   │   │   ├── ExternalModuleBundler.js # Sole esbuild wrapper + CSS/HTML minifiers
+│   │   │   ├── shared/                # identifiers.js, graphUtils.js
+│   │   │   ├── planner/               # RoutePlanner.js, BudgetRebalancer.js, SharedDepsPlanner.js
+│   │   │   ├── transform/             # ImportRewriter.js, ExportRewriter.js, ComponentCleaner.js
+│   │   │   └── emit/                  # BundleEmitter.js, FrameworkEmitter.js, ManifestBuilder.js, ArtifactWriter.js
 │   │   ├── updateManager.js
 │   │   ├── VersionChecker.js
 │   │   └── LocalCliDelegation.js
@@ -36,7 +43,10 @@ slicejs-cli/
 │   ├── helpers/setup.js               # Shared test helper (createTestProject, withTestProject)
 │   ├── fixtures/                      # Minimal fixture files for tests
 │   ├── bundle-generator.test.js
+│   ├── bundle-phase1-optimizations.test.js
+│   ├── bundle-rebalance.test.js
 │   ├── bundle-v2-register-output.test.js
+│   ├── bundling-modular.test.js       # Isolated unit tests for bundling/{shared,planner,transform,emit}
 │   ├── client-launcher-contract.test.js
 │   ├── client-update-flow-contract.test.js
 │   ├── component-registry-parse.test.js
