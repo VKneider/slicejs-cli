@@ -139,22 +139,21 @@ export function buildV2DependencyModuleBlockFromModules(modules = [], options = 
   // that depends on it (its transitive imports resolve at IIFE-eval time).
   const filteredModules = sortDependencyModulesTopologically(emittedModules);
 
-  const lines = [
-    'const SLICE_BUNDLE_DEPENDENCIES = {};',
-    ...getDefaultExportResolverLines()
-  ];
-  if (options.includeSharedResolver) {
-    lines.push(...getBundleDependencyResolverLines());
-  }
+  const moduleLines = [];
+  let helperUsesDefaultResolver = false;
+  let helperUsesSharedResolver = false;
+  let helperUsesLocalRegistry = false;
+
   filteredModules.forEach((module, index) => {
     if (module.external) {
       const expression = externalModulesByName.get(module.name);
-      lines.push(`// External dependency: ${module.name}`);
+      moduleLines.push(`// External dependency: ${module.name}`);
       if (expression) {
-        lines.push(`SLICE_BUNDLE_DEPENDENCIES[${JSON.stringify(module.name)}] = ${expression};`);
+        moduleLines.push(`SLICE_BUNDLE_DEPENDENCIES[${JSON.stringify(module.name)}] = ${expression};`);
       } else {
-        lines.push(`SLICE_BUNDLE_DEPENDENCIES[${JSON.stringify(module.name)}] = {};`);
+        moduleLines.push(`SLICE_BUNDLE_DEPENDENCIES[${JSON.stringify(module.name)}] = {};`);
       }
+      helperUsesLocalRegistry = true;
       return;
     }
 
@@ -184,15 +183,52 @@ export function buildV2DependencyModuleBlockFromModules(modules = [], options = 
       ),
       { preferShared: !!options.includeSharedResolver }
     );
+    if (importBindings.includes('__sliceResolveDefaultExport(')) {
+      helperUsesDefaultResolver = true;
+    }
+    if (
+      importBindings.includes('__sliceResolveBundleDependency(') ||
+      transformedContent.includes('__sliceResolveBundleDependency(')
+    ) {
+      helperUsesSharedResolver = true;
+    }
     const body = transformedContent.trim();
-    lines.push(`const ${exportVar} = (() => {`);
-    lines.push('const __sliceExports = {};');
-    if (importBindings) lines.push(importBindings);
-    if (body) lines.push(body);
-    lines.push('return __sliceExports;');
-    lines.push('})();');
-    lines.push(`SLICE_BUNDLE_DEPENDENCIES[${JSON.stringify(module.name)}] = ${exportVar};`);
+    moduleLines.push(`const ${exportVar} = (() => {`);
+    moduleLines.push('const __sliceExports = {};');
+    if (importBindings) moduleLines.push(importBindings);
+    if (body) moduleLines.push(body);
+    moduleLines.push('return __sliceExports;');
+    moduleLines.push('})();');
+    moduleLines.push(`SLICE_BUNDLE_DEPENDENCIES[${JSON.stringify(module.name)}] = ${exportVar};`);
+    helperUsesLocalRegistry = true;
   });
+
+  const needsDefaultResolver = options.needsDefaultExportResolver !== undefined
+    ? (options.needsDefaultExportResolver || helperUsesDefaultResolver)
+    : (options.alwaysIncludeDefaultExportResolver !== false ? true : helperUsesDefaultResolver);
+  const needsSharedResolver = !!options.includeSharedResolver && (
+    options.needsSharedResolver !== undefined
+      ? (options.needsSharedResolver || helperUsesSharedResolver)
+      : true
+  );
+  const needsLocalRegistry = Boolean(
+    options.alwaysDeclareRegistry ||
+    helperUsesLocalRegistry ||
+    needsSharedResolver ||
+    options.needsLocalRegistry
+  );
+
+  const lines = [];
+  if (needsLocalRegistry) {
+    lines.push('const SLICE_BUNDLE_DEPENDENCIES = {};');
+  }
+  if (needsDefaultResolver) {
+    lines.push(...getDefaultExportResolverLines());
+  }
+  if (needsSharedResolver) {
+    lines.push(...getBundleDependencyResolverLines());
+  }
+  lines.push(...moduleLines);
 
   return lines.join('\n');
 }
@@ -200,6 +236,26 @@ export function buildV2DependencyModuleBlockFromModules(modules = [], options = 
 export function buildV2DependencyModuleBlock(components, options = {}) {
   const modules = collectDependencyModulesFromComponents(components);
   return buildV2DependencyModuleBlockFromModules(modules, options);
+}
+
+export function generateVendorChunkContent(bundleKey, selectedModules = [], externalModulesByName = new Map(), options = {}) {
+  const dependencyModuleBlock = buildV2DependencyModuleBlockFromModules(selectedModules, {
+    ...options,
+    externalModulesByName,
+    alwaysDeclareRegistry: true,
+    alwaysIncludeDefaultExportResolver: false
+  });
+  const metadata = {
+    version: '2',
+    bundleKey,
+    type: 'vendor-shared',
+    registerVendorSharedDependencies: true,
+    routes: [],
+    componentCount: 0,
+    dependencyCount: selectedModules.length
+  };
+
+  return `export const SLICE_BUNDLE_META = ${JSON.stringify(metadata, null, 2)};\n\n${dependencyModuleBlock}\n\nexport async function registerAll() {\n  return SLICE_BUNDLE_DEPENDENCIES;\n}\n`;
 }
 
 export function generateVendorSharedDependencyBundleContent(vendorShared, externalModulesByName, sharedDependencySet = new Set(), options = {}) {
@@ -215,20 +271,19 @@ export function generateVendorSharedDependencyBundleContent(vendorShared, extern
     })
     .filter((entry) => !!entry.content);
 
-  const dependencyModuleBlock = buildV2DependencyModuleBlockFromModules(selectedModules, {
-    ...options,
-    externalModulesByName
-  });
-  const metadata = {
-    version: '2',
-    bundleKey: 'vendor-shared',
-    type: 'vendor-shared',
-    routes: [],
-    componentCount: 0,
-    dependencyCount: selectedModules.length
-  };
+  return generateVendorChunkContent('vendor-shared', selectedModules, externalModulesByName, options);
+}
 
-  return `export const SLICE_BUNDLE_META = ${JSON.stringify(metadata, null, 2)};\n\n${dependencyModuleBlock}\n\nexport async function registerAll() {\n  return SLICE_BUNDLE_DEPENDENCIES;\n}\n`;
+export function generateIsolatedVendorBundleContent(vendorEntry, vendorShared, externalModulesByName, options = {}) {
+  const depName = vendorEntry?.depName;
+  const usageEntry = vendorShared?.dependencyUsage?.get(depName);
+  const collectedEntry = vendorShared?.dependencyModules?.get(depName);
+  const content = usageEntry?.content || collectedEntry?.content || externalModulesByName?.get(depName) || '';
+  const selectedModules = content
+    ? [{ name: depName, content, external: true, moduleImports: [] }]
+    : [];
+
+  return generateVendorChunkContent(vendorEntry.key, selectedModules, externalModulesByName, options);
 }
 
 export function buildDependencyModuleBlock(componentsData, options = {}) {
@@ -456,10 +511,39 @@ export function generateBundleFileContent(fileName, type, components, routePath 
   const dependencyModules = collectDependencyModulesFromComponents(uniqueComponents);
   const isRouteBundle = type === 'route';
   const usesVendorShared = isRouteBundle || (type === 'critical' && vendorShared.criticalUsesShared);
+
+  // Determine which runtime helpers this bundle actually uses so pure view
+  // bundles avoid emitting unused ~800 B dependency-resolver boilerplate.
+  let hasAnyComponentBinding = false;
+  let hasDefaultComponentBinding = false;
+  let componentReferencesLocalRegistry = false;
+  for (const component of uniqueComponents) {
+    if (typeof component.js === 'string' && component.js.includes('SLICE_BUNDLE_DEPENDENCIES')) {
+      componentReferencesLocalRegistry = true;
+    }
+    for (const entry of Object.values(component.externalDependencies || {})) {
+      const bindings = typeof entry === 'string' ? [] : entry?.bindings || [];
+      if (bindings.length > 0) hasAnyComponentBinding = true;
+      if (bindings.some((b) => b?.type === 'default')) hasDefaultComponentBinding = true;
+    }
+  }
+
+  let omittedDependencies = null;
+  if (usesVendorShared) {
+    const omitted = new Set(vendorShared.sharedDependencySet || []);
+    for (const dep of vendorShared.extractedDependencySet || []) {
+      omitted.add(dep);
+    }
+    omittedDependencies = omitted;
+  }
+
   const dependencyModuleBlock = buildV2DependencyModuleBlock(uniqueComponents, {
     ...options,
     includeSharedResolver: usesVendorShared,
-    omittedDependencies: usesVendorShared ? vendorShared.sharedDependencySet : null
+    omittedDependencies,
+    needsDefaultExportResolver: hasDefaultComponentBinding,
+    needsSharedResolver: usesVendorShared && hasAnyComponentBinding,
+    needsLocalRegistry: hasAnyComponentBinding || componentReferencesLocalRegistry
   });
   const rawHoistedImports = uniqueComponents
     .flatMap((component) => component.hoistedImports || [])
@@ -544,7 +628,17 @@ export function generateBundleFileContent(fileName, type, components, routePath 
     componentCount: uniqueComponents.length
   };
 
-  return `${hoistedImportBlock}${hoistedImportBlock ? '\n\n' : ''}export const SLICE_BUNDLE_META = ${JSON.stringify(metadata, null, 2)};\n\n${dependencyModuleBlock}\n\n${classFactoryDefinitions}\n\n${templateDeclarations}\n\nexport async function registerAll(controller, stylesManager) {\n${classRegistrations}\n${templateRegistrations}\n${cssRegistrationInit}${cssRegistrationInit ? '\n' : ''}${cssRegistrations}\n${categoryRegistrations}\n}\n`;
+  const sections = [];
+  if (hoistedImportBlock) sections.push(hoistedImportBlock);
+  sections.push(`export const SLICE_BUNDLE_META = ${JSON.stringify(metadata, null, 2)};`);
+  if (dependencyModuleBlock) sections.push(dependencyModuleBlock);
+  if (classFactoryDefinitions) sections.push(classFactoryDefinitions);
+  if (templateDeclarations) sections.push(templateDeclarations);
+  sections.push(
+    `export async function registerAll(controller, stylesManager) {\n${classRegistrations}\n${templateRegistrations}\n${cssRegistrationInit}${cssRegistrationInit ? '\n' : ''}${cssRegistrations}\n${categoryRegistrations}\n}\n`
+  );
+
+  return sections.join('\n\n');
 }
 
 export async function generateBundleContent(components, type, routePath, bundleKey, fileName, options = {}) {

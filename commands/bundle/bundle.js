@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs-extra';
 import DependencyAnalyzer from '../utils/bundling/DependencyAnalyzer.js';
 import BundleGenerator from '../utils/bundling/BundleGenerator.js';
+import { buildBundleAnalysisReport, formatBundleAnalysisReport } from '../utils/bundling/emit/BundleReport.js';
 import Print from '..//Print.js';
 import { getProjectRoot, getSrcPath, getDistPath } from '../utils/PathHelper.js';
 
@@ -47,6 +48,18 @@ export default async function bundle(options = {}) {
 
     // If only analysis is requested, finish here
     if (options.analyze) {
+      const distBundlesDir = path.join(getDistPath(import.meta.url), 'bundles');
+      const existingConfigPath = path.join(distBundlesDir, 'bundle.config.json');
+      let bundleReport = null;
+      if (await fs.pathExists(existingConfigPath)) {
+        try {
+          const existingConfig = await fs.readJson(existingConfigPath);
+          bundleReport = buildBundleAnalysisReport(existingConfig, distBundlesDir);
+        } catch {
+          // intentional: stale or partial dist/bundles config is non-fatal for --analyze
+        }
+      }
+
       if (asJson) {
         reportCommandGate({
           ok: true,
@@ -56,14 +69,19 @@ export default async function bundle(options = {}) {
             metrics: analysisData.metrics,
             components: analysisData.components.length,
             routes: analysisData.routes.length,
-            dynamicBuildCalls: analyzer.dynamicBuildCalls
+            dynamicBuildCalls: analyzer.dynamicBuildCalls,
+            ...(bundleReport ? { bundleReport } : {})
           },
           json: true
         });
       } else if (!silent) {
+        if (bundleReport) {
+          console.log(formatBundleAnalysisReport(bundleReport));
+          Print.newLine();
+        }
         Print.success('Analysis completed');
       }
-      return { ok: true, analysisData, warnings: analyzer.warnings };
+      return { ok: true, analysisData, bundleReport, warnings: analyzer.warnings };
     }
 
     // Phase 2: Bundle generation
@@ -83,9 +101,19 @@ export default async function bundle(options = {}) {
     await generator.saveBundleConfig(result.config);
 
     // Phase 4: Summary
+    const bundleReport = (options.verbose || asJson)
+      ? buildBundleAnalysisReport(result.config, generator.bundlesPath, {
+          externalModulesByName: generator.externalModulesByName
+        })
+      : null;
+
     if (!silent) {
       Print.newLine();
       printSummary(result, startTime, options);
+      if (options.verbose && bundleReport) {
+        Print.newLine();
+        console.log(formatBundleAnalysisReport(bundleReport));
+      }
     }
 
     const warnings = [...analyzer.warnings, ...(generator.findings || [])];
@@ -97,7 +125,8 @@ export default async function bundle(options = {}) {
       criticalComponents: result.bundles.critical?.components?.length || 0,
       criticalBytes: result.bundles.critical?.size || 0,
       totalBytes: result.config.stats.totalSize,
-      files: result.files
+      files: result.files,
+      ...(bundleReport ? { bundleReport } : {})
     };
 
     if (asJson) {

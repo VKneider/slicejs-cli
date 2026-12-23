@@ -52,6 +52,8 @@ import {
 } from './planner/RoutePlanner.js';
 
 import {
+  isolatedVendorBundleKey,
+  partitionIsolatedVendors,
   collectReachableBareImports,
   prepareExternalModules,
   collectRouteExternalDependencyIndex,
@@ -122,7 +124,9 @@ import {
   buildDependencyBindings,
   buildV2DependencyModuleBlockFromModules,
   buildV2DependencyModuleBlock,
+  generateVendorChunkContent,
   generateVendorSharedDependencyBundleContent,
+  generateIsolatedVendorBundleContent,
   buildDependencyModuleBlock,
   buildComponentBundleBlock,
   formatBundleFile,
@@ -192,8 +196,11 @@ export default class BundleGenerator {
       maxCriticalSize: 50 * 1024, // 50KB
       maxCriticalComponents: 15,
       minSharedUsage: 3, // Minimum routes to be considered "shared"
+      sharedCoreCoverageThreshold: 0.5, // Heavy shared components below 50% coverage go to targeted lazy chunks
+      minTargetedSharedSize: 25 * 1024, // 25KB unminified code threshold for targeted shared chunks
       minVendorSharedUsage: 2,
       minVendorSharedTransformedSize: 2 * 1024,
+      minIsolatedVendorSize: 50 * 1024, // Heavy external packages (>= 50KB) used by a subset of routes get isolated vendor-<pkg> chunks
       maxRouteBundleSize: 120 * 1024,
       maxRouteRequests: 12,
       // Measured in unminified component codeSize (~2.5x minified), so 450 KB
@@ -207,8 +214,11 @@ export default class BundleGenerator {
       dependencyModules: new Map(),
       dependencyUsage: new Map(),
       sharedDependencySet: new Set(),
+      isolatedVendors: new Map(),
+      extractedDependencySet: new Set(),
       bundleKeysUsingSharedDependencies: new Set(),
       criticalUsesShared: false,
+      criticalVendorDependencies: new Set(),
       bundle: null
     };
 
@@ -295,6 +305,14 @@ export default class BundleGenerator {
       const vendorSharedFile = await this.createVendorSharedDependencyBundleFile(this.vendorShared.sharedDependencySet);
       this.vendorShared.bundle = vendorSharedFile;
       files.push(vendorSharedFile);
+    }
+
+    if (this.vendorShared.isolatedVendors instanceof Map) {
+      for (const vendorEntry of this.vendorShared.isolatedVendors.values()) {
+        const isolatedFile = await this.createIsolatedVendorBundleFile(vendorEntry);
+        vendorEntry.bundle = isolatedFile;
+        files.push(isolatedFile);
+      }
     }
 
     if (this.bundles.critical.components.length > 0) {
@@ -591,6 +609,32 @@ export default class BundleGenerator {
 
     return {
       name: 'vendor-shared',
+      file,
+      path: filePath,
+      size: rawSize,
+      hash,
+      integrity: `sha256:${hash}`,
+      componentCount: 0
+    };
+  }
+  generateIsolatedVendorBundleContent(vendorEntry) {
+    return generateIsolatedVendorBundleContent(
+      vendorEntry,
+      this.vendorShared,
+      this.externalModulesByName,
+      {
+        srcPath: this.srcPath,
+        onWarning: (msg, ctx) => this.recordImportWarning(msg, ctx)
+      }
+    );
+  }
+  async createIsolatedVendorBundleFile(vendorEntry) {
+    const baseFileName = vendorEntry.file;
+    const bundleContent = this.generateIsolatedVendorBundleContent(vendorEntry);
+    const { file, path: filePath, hash, rawSize } = await this.emitBundleArtifact(baseFileName, bundleContent);
+
+    return {
+      name: vendorEntry.key,
       file,
       path: filePath,
       size: rawSize,

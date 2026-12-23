@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   production `slice-bundle.framework.js` bundle (excluded by default).
 - `DependencyAnalyzer`: statically detects `DomService.reconcile(container, items, { component })`
   component literals/constants and composes `fullPath` for nested `children` routes in `src/routes.js`.
+- `slice build --analyze` / `slice bundle --verbose`: size attribution report (`BundleReport`)
+  showing raw/gzipped totals, JS vs embedded CSS/HTML breakdown, heaviest bundles, external npm
+  packages, and exact transitive First-Load JS per route.
 
 ### Changed
 
@@ -31,9 +34,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `rebalanceBundlesByBudget` merges the two smallest bundles instead of snowballing overflow
     routes into a single tail mega-bundle, and `per-route` builds preserve one lazy chunk per route.
   - Oversized `shared-core` bundles (>450 KB unminified source) are automatically split into bounded
-    `shared-core--pN` chunks while rewriting every referencing route bundle's `dependencies` list
-    (e.g., `slicejs-components`'s 1.15 MB `shared-core` splits into 7 ~180–226 KB chunks with 0
-    dangling or orphan references).
+    `shared-core--pN` chunks while rewriting every referencing route bundle's `dependencies` list.
+  - Heavy external packages (>=50 KB) used by a subset of routes are isolated into dedicated lazy
+    `vendor-<pkg>` chunks (`registerVendorSharedDependencies: true`), preventing unrelated routes
+    from downloading heavy libraries (e.g., `three` 738 KB isolated to `/game` & `/playground` in
+    `slicejs-components`, shrinking `vendor-shared.js` from 777.5 KB to 39.3 KB, -94.9%).
+  - Coverage-aware shared component splitting moves heavy low-coverage shared components (>=25 KB
+    and <50% route coverage) into targeted `shared-<component>` lazy chunks instead of `shared-core`,
+    cutting median First-Load JS in `slicejs-components` from ~2.13 MB to 772 KB raw (202 KB gzip).
+  - Conditional boilerplate elision omits unused `SLICE_BUNDLE_DEPENDENCIES` and default-export
+    resolver helpers from pure component bundles.
+
+### Fixed
+
+- `ExportRewriter`: `export default class Foo {}` / `export default function foo() {}` inside
+  bundled helper modules now keeps `Foo`/`foo` bound in the module's outer IIFE scope instead of
+  wrapping it as a parenthesized expression, fixing `ReferenceError` when subsequent top-level
+  statements reference the exported class or function (e.g., `ThemeOverride` in
+  `slicejs-components`).
 
 ## [4.7.0] - 2026-12-14
 

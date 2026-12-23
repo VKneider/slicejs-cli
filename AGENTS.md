@@ -34,7 +34,7 @@ slicejs-cli/
 │   │   │   ├── shared/                # identifiers.js, graphUtils.js
 │   │   │   ├── planner/               # RoutePlanner.js, BudgetRebalancer.js, SharedDepsPlanner.js
 │   │   │   ├── transform/             # ImportRewriter.js, ExportRewriter.js, ComponentCleaner.js
-│   │   │   └── emit/                  # BundleEmitter.js, FrameworkEmitter.js, ManifestBuilder.js, ArtifactWriter.js
+│   │   │   └── emit/                  # BundleEmitter.js, FrameworkEmitter.js, ManifestBuilder.js, ArtifactWriter.js, BundleReport.js
 │   │   ├── updateManager.js
 │   │   ├── VersionChecker.js
 │   │   └── LocalCliDelegation.js
@@ -47,6 +47,7 @@ slicejs-cli/
 │   ├── bundle-rebalance.test.js
 │   ├── bundle-v2-register-output.test.js
 │   ├── bundling-modular.test.js       # Isolated unit tests for bundling/{shared,planner,transform,emit}
+│   ├── bundling-optimizations.test.js # Isolated vendors, targeted shared chunks, boilerplate elision, BundleReport
 │   ├── client-launcher-contract.test.js
 │   ├── client-update-flow-contract.test.js
 │   ├── component-registry-parse.test.js

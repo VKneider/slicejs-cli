@@ -107,15 +107,37 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
         hash: ctx.bundles.critical.hash || null,
         integrity: ctx.bundles.critical.integrity || null,
         components: ctx.bundles.critical.components.map((c) => c.name),
-        // When critical uses a shared dependency it must load vendor-shared
-        // first so the shared resolver finds it at registration time.
-        ...(ctx.vendorShared.criticalUsesShared ? { dependencies: ['vendor-shared'] } : {})
+        // When critical uses shared/isolated vendor dependencies it must load
+        // them first so the shared resolver finds them at registration time.
+        ...(() => {
+          const critDeps = ctx.vendorShared.criticalVendorDependencies instanceof Set && ctx.vendorShared.criticalVendorDependencies.size > 0
+            ? Array.from(ctx.vendorShared.criticalVendorDependencies).sort((a, b) => a.localeCompare(b))
+            : (ctx.vendorShared.criticalUsesShared ? ['vendor-shared'] : []);
+          return critDeps.length > 0 ? { dependencies: critDeps } : {};
+        })()
       },
       routes: {}
     },
     routeBundles: {},
     routeDependencyGraph: {}
   };
+
+  // Register isolated heavy vendor chunks (e.g. `vendor-three`) so Controller
+  // resolves and loads them lazily only for routes that depend on them.
+  if (ctx.vendorShared.isolatedVendors instanceof Map) {
+    for (const [vendorKey, vendorEntry] of ctx.vendorShared.isolatedVendors.entries()) {
+      if (!vendorEntry?.bundle) continue;
+      config.bundles.routes[vendorKey] = {
+        path: [],
+        file: vendorEntry.bundle.file,
+        size: vendorEntry.bundle.size,
+        hash: vendorEntry.bundle.hash || null,
+        integrity: vendorEntry.bundle.integrity || null,
+        components: [],
+        dependencies: []
+      };
+    }
+  }
 
   for (const [key, bundle] of Object.entries(ctx.bundles.routes)) {
     const routeIdentifier = Array.isArray(bundle.path || bundle.paths)

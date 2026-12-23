@@ -3,7 +3,8 @@ import fs from 'fs-extra';
 import path from 'path';
 import {
   dedupeComponentsByName,
-  mergeBundleDependencies
+  mergeBundleDependencies,
+  routeToFileName
 } from '../shared/identifiers.js';
 import {
   analyzeBareImports,
@@ -11,6 +12,17 @@ import {
 } from '../transform/ImportRewriter.js';
 import { transformDependencyContent } from '../transform/ExportRewriter.js';
 import { buildDependencyContents } from '../emit/BundleEmitter.js';
+
+/**
+ * Generates a deterministic bundle key for an isolated heavy external package
+ * (e.g. `three` -> `vendor-three`, `@scope/pkg` -> `vendor-scope-pkg`).
+ * @param {string} depName
+ * @returns {string}
+ */
+export function isolatedVendorBundleKey(depName) {
+  const slug = routeToFileName(String(depName || '').replace(/^@/, ''));
+  return `vendor-${slug || 'pkg'}`;
+}
 
 /**
  * Collects every bare (node_modules) import reachable from an entry file,
@@ -283,36 +295,137 @@ export function computeSharedDependencySet(ctx, usageIndex = new Map()) {
 }
 
 /**
- * Plans vendor-shared extraction across critical + route bundles and wires
- * `'vendor-shared'` into every consuming route bundle's `dependencies`.
+ * Partitions heavy external packages (>= `minIsolatedVendorSize`) that are only
+ * used by a strict subset of vendor-shared consumers into their own isolated
+ * lazy vendor bundles (`vendor-<pkg>`), preventing e.g. a 730 KB `three` import
+ * used by 2 routes from polluting the `vendor-shared` downloaded by 50+ routes.
+ *
+ * @param {Set<string>} sharedDependencySet
+ * @param {Map<string, object>} usageIndex
+ * @param {object} [options={}]
+ * @returns {{ remainingShared: Set<string>, isolatedVendors: Map<string, object> }}
+ */
+export function partitionIsolatedVendors(sharedDependencySet, usageIndex, options = {}) {
+  const minIsolatedSize = typeof options.minIsolatedVendorSize === 'number'
+    ? options.minIsolatedVendorSize
+    : 50 * 1024;
+  const existingKeys = new Set(options.existingBundleKeys || []);
+  const remainingShared = new Set(sharedDependencySet);
+  const isolatedVendors = new Map();
+
+  if (minIsolatedSize <= 0 || sharedDependencySet.size === 0) {
+    return { remainingShared, isolatedVendors };
+  }
+
+  // Union of every bundle that consumes at least one shared dependency.
+  const allSharedConsumers = new Set();
+  for (const depName of sharedDependencySet) {
+    const entry = usageIndex.get(depName);
+    for (const bundleKey of entry?.bundleKeys || []) {
+      allSharedConsumers.add(bundleKey);
+    }
+  }
+
+  // Track which external packages are imported by a helper remaining in
+  // vendor-shared; those MUST stay in vendor-shared so the helper's IIFE
+  // resolves them during vendor-shared evaluation.
+  const referencedByHelper = new Set();
+  for (const depName of sharedDependencySet) {
+    const entry = usageIndex.get(depName);
+    if (entry?.external) continue;
+    for (const imp of entry?.moduleImports || []) {
+      if (imp?.depName) referencedByHelper.add(imp.depName);
+    }
+  }
+
+  for (const depName of Array.from(sharedDependencySet).sort((a, b) => a.localeCompare(b))) {
+    const entry = usageIndex.get(depName);
+    if (!entry?.external) continue;
+    if (referencedByHelper.has(depName)) continue;
+    const size = Buffer.byteLength(entry.content || '', 'utf-8');
+    if (size < minIsolatedSize) continue;
+    // Only isolate when a strict subset of vendor-shared consumers use this package.
+    const consumerKeys = entry.bundleKeys || new Set();
+    if (consumerKeys.size === 0 || consumerKeys.size >= allSharedConsumers.size) continue;
+
+    let baseKey = isolatedVendorBundleKey(depName);
+    let key = baseKey;
+    let suffix = 2;
+    while (existingKeys.has(key) || isolatedVendors.has(key) || key === 'vendor-shared') {
+      key = `${baseKey}-${suffix++}`;
+    }
+
+    remainingShared.delete(depName);
+    isolatedVendors.set(key, {
+      key,
+      depName,
+      file: `slice-bundle.${key}.js`,
+      consumerKeys: new Set(consumerKeys),
+      bundle: null
+    });
+  }
+
+  return { remainingShared, isolatedVendors };
+}
+
+/**
+ * Plans vendor-shared + isolated heavy vendor extraction across critical and
+ * route bundles, wiring each consuming bundle's `dependencies`.
  * @param {object} ctx
  */
 export async function prepareVendorSharedDependencies(ctx) {
   const routeDependencyIndex = await collectRouteExternalDependencyIndex(ctx);
   const usageIndex = indexExternalDependencyUsage(routeDependencyIndex);
-  const sharedDependencySet = computeSharedDependencySet(ctx, usageIndex);
+  const candidateShared = computeSharedDependencySet(ctx, usageIndex);
+
+  const { remainingShared, isolatedVendors } = partitionIsolatedVendors(candidateShared, usageIndex, {
+    minIsolatedVendorSize: ctx.config.minIsolatedVendorSize,
+    existingBundleKeys: Object.keys(ctx.bundles.routes || {})
+  });
 
   ctx.vendorShared.dependencyUsage = usageIndex;
-  ctx.vendorShared.sharedDependencySet = sharedDependencySet;
+  ctx.vendorShared.sharedDependencySet = remainingShared;
+  ctx.vendorShared.isolatedVendors = isolatedVendors;
+  ctx.vendorShared.extractedDependencySet = new Set([
+    ...remainingShared,
+    ...Array.from(isolatedVendors.values()).map((v) => v.depName)
+  ]);
   ctx.vendorShared.bundleKeysUsingSharedDependencies = new Set();
   ctx.vendorShared.criticalUsesShared = false;
+  ctx.vendorShared.criticalVendorDependencies = new Set();
 
-  if (sharedDependencySet.size === 0) {
+  if (ctx.vendorShared.extractedDependencySet.size === 0) {
     return;
   }
 
-  for (const dependencyName of sharedDependencySet) {
+  for (const dependencyName of remainingShared) {
     const usageEntry = usageIndex.get(dependencyName);
     for (const bundleKey of usageEntry?.bundleKeys || []) {
       ctx.vendorShared.bundleKeysUsingSharedDependencies.add(bundleKey);
     }
   }
 
-  ctx.vendorShared.criticalUsesShared = ctx.vendorShared.bundleKeysUsingSharedDependencies.has('critical');
+  if (ctx.vendorShared.bundleKeysUsingSharedDependencies.has('critical')) {
+    ctx.vendorShared.criticalUsesShared = true;
+    ctx.vendorShared.criticalVendorDependencies.add('vendor-shared');
+  }
 
   for (const bundleKey of ctx.vendorShared.bundleKeysUsingSharedDependencies) {
     const bundle = ctx.bundles.routes[bundleKey];
     if (!bundle) continue;
     bundle.dependencies = mergeBundleDependencies(bundle.dependencies || [], ['vendor-shared']);
+  }
+
+  for (const [vendorKey, vendorEntry] of isolatedVendors.entries()) {
+    for (const consumerKey of vendorEntry.consumerKeys) {
+      if (consumerKey === 'critical') {
+        ctx.vendorShared.criticalUsesShared = true;
+        ctx.vendorShared.criticalVendorDependencies.add(vendorKey);
+        continue;
+      }
+      const bundle = ctx.bundles.routes[consumerKey];
+      if (!bundle) continue;
+      bundle.dependencies = mergeBundleDependencies(bundle.dependencies || [], [vendorKey]);
+    }
   }
 }

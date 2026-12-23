@@ -367,14 +367,18 @@ export function assignHybridBundles(ctx, criticalNames) {
 
 /**
  * Extracts components used across >= `minSharedUsage` route bundles into
- * `shared-core` and adds `'shared-core'` to referencing route bundles.
+ * `shared-core` (for high-coverage or small components) and targeted lazy
+ * `shared-<name>` chunks (for heavy components with low route coverage, so
+ * unrelated routes don't download them).
  * @param {object} ctx
  * @param {Set<string>} criticalNames
  */
 export function extractSharedComponents(ctx, criticalNames) {
+  const routeEntries = Object.entries(ctx.bundles.routes);
+  const totalRouteBundles = routeEntries.length;
   const usage = new Map();
 
-  for (const bundle of Object.values(ctx.bundles.routes)) {
+  for (const [routeKey, bundle] of routeEntries) {
     const seenInBundle = new Set();
     for (const component of dedupeComponentsByName(bundle.components || [])) {
       if (criticalNames.has(component.name)) continue;
@@ -382,52 +386,136 @@ export function extractSharedComponents(ctx, criticalNames) {
       if (seenInBundle.has(component.name)) continue;
       seenInBundle.add(component.name);
       if (!usage.has(component.name)) {
-        usage.set(component.name, { component, count: 0 });
+        usage.set(component.name, { component, count: 0, routeKeys: new Set() });
       }
-      usage.get(component.name).count += 1;
+      const entry = usage.get(component.name);
+      entry.count += 1;
+      entry.routeKeys.add(routeKey);
     }
   }
 
-  const sharedComponents = Array.from(usage.values())
-    .filter((entry) => entry.count >= ctx.config.minSharedUsage)
-    .map((entry) => entry.component);
+  const sharedEntries = Array.from(usage.values())
+    .filter((entry) => entry.count >= ctx.config.minSharedUsage);
 
-  if (sharedComponents.length === 0) {
+  if (sharedEntries.length === 0) {
     return;
   }
 
-  const sharedSet = new Set(sharedComponents.map((component) => component.name));
-  const orderedShared = sortComponentsByName(sharedComponents);
+  const coverageThreshold = typeof ctx.config.sharedCoreCoverageThreshold === 'number'
+    ? ctx.config.sharedCoreCoverageThreshold
+    : 0.5;
+  const minTargetedSize = typeof ctx.config.minTargetedSharedSize === 'number'
+    ? ctx.config.minTargetedSharedSize
+    : 25 * 1024;
 
-  for (const bundle of Object.values(ctx.bundles.routes)) {
-    const original = dedupeComponentsByName(bundle.components || []);
-    const filtered = original.filter((component) => !sharedSet.has(component.name));
-    const removedShared = original.length - filtered.length;
-    bundle.components = sortComponentsByName(filtered);
-    bundle.size = bundle.components.reduce((sum, component) => sum + component.size, 0);
-    if (removedShared > 0) {
-      bundle.dependencies = mergeBundleDependencies(bundle.dependencies || [], ['shared-core']);
+  const coreComponents = [];
+  // Group heavy low-coverage components that share the exact same set of
+  // consuming routes into a single targeted shared chunk.
+  const targetedGroups = new Map();
+
+  for (const entry of sharedEntries) {
+    const coverage = totalRouteBundles > 0 ? entry.count / totalRouteBundles : 1;
+    const isHeavy = budgetSizeOf(entry.component) >= minTargetedSize;
+    const shouldTarget = totalRouteBundles >= 4 && isHeavy && coverage < coverageThreshold;
+
+    if (shouldTarget) {
+      const signature = Array.from(entry.routeKeys).sort((a, b) => a.localeCompare(b)).join('|');
+      if (!targetedGroups.has(signature)) {
+        targetedGroups.set(signature, { routeKeys: new Set(entry.routeKeys), components: [] });
+      }
+      targetedGroups.get(signature).components.push(entry.component);
+    } else {
+      coreComponents.push(entry.component);
     }
   }
 
-  ctx.bundles.routes['shared-core'] = {
-    paths: [],
-    components: orderedShared,
-    size: orderedShared.reduce((sum, component) => sum + component.size, 0),
-    file: `slice-bundle.${routeToFileName('shared-core')}.js`
-  };
+  const sharedChunks = [];
+  const usedKeys = new Set(Object.keys(ctx.bundles.routes));
+
+  if (coreComponents.length > 0) {
+    usedKeys.add('shared-core');
+    sharedChunks.push({
+      key: 'shared-core',
+      components: sortComponentsByName(coreComponents),
+      componentNames: new Set(coreComponents.map((c) => c.name))
+    });
+  }
+
+  const sortedTargeted = Array.from(targetedGroups.values())
+    .map((group) => ({ ...group, components: sortComponentsByName(group.components) }))
+    .sort((a, b) => a.components[0].name.localeCompare(b.components[0].name));
+
+  for (const group of sortedTargeted) {
+    const firstSlug = routeToFileName(group.components[0].name) || 'chunk';
+    const baseKey = group.components.length === 1
+      ? `shared-${firstSlug}`
+      : `shared-${firstSlug}-group`;
+    let key = baseKey;
+    let suffix = 2;
+    while (usedKeys.has(key)) {
+      key = `${baseKey}-${suffix++}`;
+    }
+    usedKeys.add(key);
+    sharedChunks.push({
+      key,
+      components: group.components,
+      componentNames: new Set(group.components.map((c) => c.name))
+    });
+  }
+
+  const allSharedNames = new Set();
+  for (const chunk of sharedChunks) {
+    for (const name of chunk.componentNames) allSharedNames.add(name);
+  }
+  const createdSharedKeys = new Set(sharedChunks.map((c) => c.key));
+
+  for (const [routeKey, bundle] of Object.entries(ctx.bundles.routes)) {
+    if (createdSharedKeys.has(routeKey)) continue;
+    const original = dedupeComponentsByName(bundle.components || []);
+    const addedSharedKeys = [];
+    for (const chunk of sharedChunks) {
+      if (original.some((comp) => chunk.componentNames.has(comp.name))) {
+        addedSharedKeys.push(chunk.key);
+      }
+    }
+    const filtered = original.filter((component) => !allSharedNames.has(component.name));
+    bundle.components = sortComponentsByName(filtered);
+    bundle.size = bundle.components.reduce((sum, component) => sum + component.size, 0);
+    if (addedSharedKeys.length > 0) {
+      bundle.dependencies = mergeBundleDependencies(bundle.dependencies || [], addedSharedKeys);
+    }
+  }
+
+  for (const chunk of sharedChunks) {
+    ctx.bundles.routes[chunk.key] = {
+      paths: [],
+      components: chunk.components,
+      size: chunk.components.reduce((sum, component) => sum + component.size, 0),
+      file: `slice-bundle.${routeToFileName(chunk.key)}.js`
+    };
+  }
 
   for (const [key, bundle] of Object.entries(ctx.bundles.routes)) {
-    if (key === 'shared-core') continue;
+    if (createdSharedKeys.has(key)) continue;
     if ((bundle.components || []).length === 0) {
       delete ctx.bundles.routes[key];
+    }
+  }
+
+  // Prune any shared chunk left without referrers after empty route cleanup.
+  for (const sharedKey of createdSharedKeys) {
+    const isReferenced = Object.entries(ctx.bundles.routes).some(
+      ([k, b]) => !createdSharedKeys.has(k) && Array.isArray(b.dependencies) && b.dependencies.includes(sharedKey)
+    );
+    if (!isReferenced) {
+      delete ctx.bundles.routes[sharedKey];
     }
   }
 }
 
 /**
- * Assigns remaining components to route bundles, extracts shared-core,
- * rebalances by budget, and splits oversized shared-core safely.
+ * Assigns remaining components to route bundles, extracts shared chunks,
+ * rebalances by budget, and splits oversized shared chunks safely.
  * @param {object} ctx
  */
 export function assignRouteComponents(ctx) {
@@ -442,8 +530,12 @@ export function assignRouteComponents(ctx) {
   ensureUnassignedMultiRouteTargets(ctx, criticalNames);
   extractSharedComponents(ctx, criticalNames);
 
+  const sharedPinnedKeys = new Set(
+    Object.keys(ctx.bundles.routes).filter((key) => key === 'shared-core' || key.startsWith('shared-'))
+  );
+
   // In `per-route` strategy (large apps with many distinct routes), each
-  // page only downloads its own route bundle + shared-core + critical, so
+  // page only downloads its own route bundle + shared chunks + critical, so
   // capping total emitted route files at 12 would collapse dozens of lazy
   // pages into huge chunks. Keep the request cap for hybrid/global builds,
   // and let per-route builds preserve one lazy chunk per route.
@@ -454,16 +546,21 @@ export function assignRouteComponents(ctx) {
   rebalanceBundlesByBudget(ctx.bundles.routes, {
     maxBundleSize: ctx.config.maxRouteBundleSize,
     maxRequests: effectiveMaxRequests,
-    // shared-core is referenced by route bundles via `dependencies: ['shared-core']`;
-    // pin it during generic rebalancing so it is never merged away or orphaned.
-    pinnedKeys: new Set(['shared-core'])
+    // Pin all shared chunks during generic rebalancing so they are never
+    // merged away or orphaned.
+    pinnedKeys: sharedPinnedKeys
   });
 
-  // After generic rebalancing, split an oversized shared-core into bounded
-  // `shared-core--pN` chunks and rewrite all referrer dependency lists in lockstep.
+  // After generic rebalancing, split any oversized shared chunk into bounded
+  // `--pN` parts and rewrite all referrer dependency lists in lockstep.
   if (ctx.config.maxSharedCoreSize > 0) {
-    splitOversizedSharedCore(ctx.bundles.routes, {
-      maxBundleSize: ctx.config.maxSharedCoreSize
-    });
+    for (const sharedKey of Array.from(sharedPinnedKeys)) {
+      if (ctx.bundles.routes[sharedKey]) {
+        splitOversizedSharedCore(ctx.bundles.routes, {
+          sharedKey,
+          maxBundleSize: ctx.config.maxSharedCoreSize
+        });
+      }
+    }
   }
 }

@@ -288,8 +288,19 @@ export function transformDependencyStatement(node, content, exportVar, moduleNam
   }
 
   if (node.type === 'ExportDefaultDeclaration') {
-    const declSource = sourceOf(node.declaration);
-    const lines = [`${exportVar}.default = (${declSource});`];
+    const decl = node.declaration;
+    const declSource = sourceOf(decl);
+    const lines = [];
+    // A named `export default class Foo {}` or `export default function foo() {}`
+    // binds `Foo`/`foo` in the module's scope in ESM. Wrapping it in `(...)` turns
+    // it into an expression whose name is invisible outside its own body, causing
+    // ReferenceError on subsequent module-level references (e.g. `window.Foo = Foo`).
+    if ((decl.type === 'ClassDeclaration' || decl.type === 'FunctionDeclaration') && decl.id?.name) {
+      lines.push(declSource);
+      lines.push(`${exportVar}.default = ${decl.id.name};`);
+    } else {
+      lines.push(`${exportVar}.default = (${declSource});`);
+    }
     if (fallbackKey && fallbackKey !== 'default') {
       // Preserve the historical `<basename>Data` key so existing default
       // bindings (which pass it as the preferred key) keep resolving.
