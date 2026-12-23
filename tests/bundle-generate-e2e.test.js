@@ -38,14 +38,22 @@ describe('bundle generation end-to-end (real starter project)', () => {
         const code = await fs.readFile(path.join(bundlesDir, file), 'utf8');
         // Oracle #1: the emitted bundle must be syntactically valid ES module JS.
         assert.doesNotThrow(() => parsesAsModule(code), `bundle ${file} is not valid JS`);
-        // Oracle #2: every v2 bundle must export the runtime contract symbols.
-        assert.match(code, /export const SLICE_BUNDLE_META\b/, `${file} missing SLICE_BUNDLE_META`);
-        assert.match(code, /export async function registerAll\b/, `${file} missing registerAll`);
+        // Oracle #2: every emitted bundle must export the runtime contract symbols.
+        assert.match(
+          code,
+          /(?:export\s+const\s+SLICE_BUNDLE_META\b|export\s*\{[^}]*\bSLICE_BUNDLE_META\b)/,
+          `${file} missing SLICE_BUNDLE_META`
+        );
+        assert.match(
+          code,
+          /(?:export\s+async\s+function\s+registerAll\b|export\s*\{[^}]*\bregisterAll\b)/,
+          `${file} missing registerAll`
+        );
       }
     });
   });
 
-  test('generateBundleConfig produces a well-formed v2 config', async () => {
+  test('generateBundleConfig produces a well-formed esm config by default', async () => {
     await withTestProject(async () => {
       const analyzer = new DependencyAnalyzer(MODULE_URL);
       const analysisData = await analyzer.analyze();
@@ -54,7 +62,7 @@ describe('bundle generation end-to-end (real starter project)', () => {
 
       const cfg = result.config;
       assert.equal(cfg.production, true);
-      assert.equal(cfg.format, 'v2');
+      assert.equal(cfg.format, 'esm');
       assert.ok(cfg.stats, 'config carries stats');
       assert.equal(typeof cfg.generated, 'string');
     });

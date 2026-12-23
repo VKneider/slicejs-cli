@@ -26,6 +26,16 @@
 import { build, transform } from 'esbuild';
 
 /**
+ * Runs a multi-entry native ESM esbuild compilation with code splitting enabled.
+ * Keeps `esbuild` strictly encapsulated inside ExternalModuleBundler.
+ * @param {import('esbuild').BuildOptions} esbuildOptions
+ * @returns {Promise<import('esbuild').BuildResult>}
+ */
+export async function buildNativeEsmBundleGraph(esbuildOptions) {
+  return build(esbuildOptions);
+}
+
+/**
  * Minifies a component CSS stylesheet using esbuild (zero extra dependencies;
  * keeps esbuild encapsulated inside ExternalModuleBundler). Falls back to the
  * raw CSS if esbuild cannot parse a non-standard snippet.

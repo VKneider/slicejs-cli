@@ -438,6 +438,7 @@ test('generateBundleConfig emits vendor-shared metadata and route dependency gra
     }
   }, { output: 'src' });
 
+  generator.bundles.critical.components = [{ name: 'AppShell' }];
   generator.bundles.routes = {
     docs: {
       path: '/docs',

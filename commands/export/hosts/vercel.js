@@ -26,6 +26,7 @@ export default {
         { source: '/(.*)', headers: securityHeaders },
         { source: '/bundles/(.*)', headers: noStoreHeaders },
         { source: '/bundles/slice-bundle.:name.:hash([0-9a-f]{8}).js', headers: immutableHeaders },
+        { source: '/bundles/slice-chunk.:name.:hash([0-9a-zA-Z_-]{8}).js', headers: immutableHeaders },
         { source: '/slice-env.json', headers: noStoreHeaders },
         { source: '/slice-env.generated.js', headers: noStoreHeaders }
       ]

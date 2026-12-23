@@ -402,6 +402,7 @@ buildCommand
   .option("--no-hash-filenames", "Keep stable bundle filenames without content hashes")
   .option("--compress", "Precompress dist assets to .gz and .br (brotli) for static serving")
   .option("--include-devtools", "Include dev-only Structural DevTools panels in the production framework bundle")
+  .option("--legacy-bundler", "Use the legacy V2 bundler instead of the default native ESM esbuild bundler")
   .option("--skip-clean", "Skip cleaning dist before build")
   .option("--json", "Print machine-readable JSON build report, findings, and next steps");
 

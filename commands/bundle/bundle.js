@@ -89,9 +89,10 @@ export default async function bundle(options = {}) {
       minify: !!options.minify,
       obfuscate: !!options.obfuscate,
       output: options.output || 'dist',
-      strictExternal: !!options.strictExternal,
+      strictExternal: options.strictExternal !== false,
       sourcemap: !!options.sourcemap,
       hashFilenames: !!options.hashFilenames,
+      bundler: options.bundler === 'v2' ? 'v2' : 'esm',
       verbose: !!options.verbose && !silent,
       silent
     });
@@ -103,7 +104,9 @@ export default async function bundle(options = {}) {
     // Phase 4: Summary
     const bundleReport = (options.verbose || asJson)
       ? buildBundleAnalysisReport(result.config, generator.bundlesPath, {
-          externalModulesByName: generator.externalModulesByName
+          externalModulesByName: generator.externalModulesByName,
+          esmExternalPackages: generator.esmExternalPackages,
+          esmAssetSizes: generator.esmAssetSizes
         })
       : null;
 
@@ -289,7 +292,7 @@ export async function cleanBundles(options = {}) {
     // behind keeps the server answering /bundles/bundle.config.json from a stale
     // precompressed copy.
     const generated = files.filter(
-      (file) => file.startsWith('slice-bundle.') || file.startsWith('bundle.config.')
+      (file) => file.startsWith('slice-bundle.') || file.startsWith('slice-chunk.') || file.startsWith('bundle.config.')
     );
 
     if (generated.length === 0) {

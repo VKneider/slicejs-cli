@@ -111,6 +111,9 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
             hash: ctx.bundles.critical.hash || null,
             integrity: ctx.bundles.critical.integrity || null,
             components: ctx.bundles.critical.components.map((c) => c.name),
+            ...(Array.isArray(ctx.bundles.critical.esmChunks) && ctx.bundles.critical.esmChunks.length > 0
+              ? { esmChunks: ctx.bundles.critical.esmChunks }
+              : {}),
             // When critical uses shared/isolated vendor dependencies it must load
             // them first so the shared resolver finds them at registration time.
             ...(() => {
@@ -127,6 +130,25 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
             integrity: null,
             components: []
           },
+      ...(ctx.esmChunks instanceof Map && ctx.esmChunks.size > 0
+        ? {
+            chunks: Object.fromEntries(
+              Array.from(ctx.esmChunks.entries())
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([fileName, info]) => [
+                  fileName,
+                  {
+                    file: info.file,
+                    size: info.size,
+                    hash: info.hash,
+                    integrity: info.integrity,
+                    packages: info.packages || [],
+                    importers: info.importers || []
+                  }
+                ])
+            )
+          }
+        : {}),
       routes: {}
     },
     routeBundles: {},
@@ -173,7 +195,10 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
       hash: bundle.hash || null,
       integrity: bundle.integrity || null,
       components: bundle.components.map((c) => c.name),
-      dependencies
+      dependencies,
+      ...(Array.isArray(bundle.esmChunks) && bundle.esmChunks.length > 0
+        ? { esmChunks: bundle.esmChunks }
+        : {})
     };
 
     const paths = Array.isArray(config.bundles.routes[key].path)

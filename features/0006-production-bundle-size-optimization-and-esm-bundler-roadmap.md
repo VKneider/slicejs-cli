@@ -2,11 +2,11 @@
 id: "0006"
 title: "Production bundle size optimization and ESM bundler roadmap"
 repo: "slicejs-cli"
-status: in-progress
+status: implemented
 area: cli
 priority: high
 created: 2026-12-22
-updated: 2026-12-22
+updated: 2026-12-23
 target: "TBD"
 owners: []
 related: []
@@ -140,3 +140,11 @@ Split delivery into two clear phases so immediate size wins ship quickly without
 - **2026-12-23 (Parallel Bundle Loading + Default Content-Hashed Immutable Caching):**
   - `repos/slice.js`: `Controller.loadBundleWithDependencies()` and `Slice.js` route preloading now load sibling dependencies in parallel via `Promise.all` (collapsing multi-chunk route loads such as 19 chunks on `slicejs-components /docs/feedback/modal` into parallel HTTP/2 waves); `server.js` serves content-hashed `slice-bundle.*.<8-hex>.js` with `Cache-Control: public, max-age=31536000, immutable` while keeping `bundle.config.*` and unhashed bundles `no-store`; `buildBundleImportPath()` omits redundant `?v=` query strings on hashed filenames.
   - `repos/slicejs-cli`: `slice build` and `slice export` now enable `--hash-filenames` by default (with `--no-hash-filenames` opt-out); `vercel` and `nginx` export presets add immutable cache headers for content-hashed bundles.
+- **2026-12-23 (Phase 2 Implemented on `feat/esm-native-bundler` — Native ESM `esbuild` Bundler + Strict CSP):**
+  - `repos/slicejs-cli`: added `emit/EsmBundleCompiler.js` (single multi-entry `esbuild` pass with `format: 'esm'`, `splitting: true`, `keepNames: true`, `metafile: true`, virtual component entries, parallel HTML/CSS minification, automatic `slice-chunk.<name>.<hash>.js` splitting, `esbuild` strictly encapsulated in `ExternalModuleBundler.js`). Made Native ESM the default bundler (`format: 'esm'`, with `--legacy-bundler` opt-out for V2 comparison). Updated `ManifestBuilder.js` (`bundles.chunks` + per-entry `esmChunks`), `BundleReport.js` (ESM chunk + exact CSS/HTML/npm package attribution), `cleanBundles()` (`slice-chunk.*`), and `vercel`/`nginx` export presets (immutable cache headers for `slice-chunk.*`).
+  - `repos/slice.js`: removed `Controller.registerBundleLegacy` (`new Function`) for strict CSP (`script-src 'self'`), and extended `Controller.buildBundleImportPath` and `server.js` immutable caching/precompression patterns to cover `slice-chunk.*.<8-char>.js`.
+  - **Measured apples-to-apples benchmarks (V2 `--legacy-bundler` vs Native ESM default on exact same commits):**
+    - **`conclave`** (88 components, 12 routes): bundle generation **`12.44s → 2.85s` (4.4× faster)**; total `slice build --compress` **`24.0s → 14.7s`**; total raw **`1,044.4 KB → 996.6 KB` (-47.8 KB)**; First-Load `/dashboard` **`703.5 KB → 685.7 KB`**; `lucide` tree-shaken to **`14.8 KB`**, `lz-string` to **`5.0 KB`**. Verified all 6 routes (`/`, `/dashboard`, `/comparar`, `/plantilla`, `/mis-respuestas`, `/resumen`) in Chromium with 24/24 bundles/chunks HTTP 200 and 0 errors.
+    - **`slicejs-components`** (245 components, 133 routes): bundle generation **`48.14s → 7.08s` (6.8× faster)**; total `slice build` **`64.3s → 23.4s`**; total raw **`6,707.1 KB → 6,308.3 KB` (-398.8 KB)**, gzip **`1,683.6 KB → 1,640.4 KB` (-43.2 KB)**; `three` chunk tree-shaken **`738.2 KB → 551.9 KB` (-25.2% raw / -22.8% gzip)**; First-Load `/playground` **`1,659.6 KB (433.3 KB gz) → 1,432.8 KB (387.2 KB gz)` (-226.8 KB raw / -46.1 KB gzip)**.
+    - **`slice.js_docs`** (112 components, 52 routes): bundle generation **`11.20s → 2.87s` (3.9× faster)**; total `slice build` **`19.0s → 11.8s`**; total raw **`1,563.0 KB → 1,541.7 KB`**; First-Load `/Documentation/CLI` **`560.5 KB (156.7 KB gz) → 546.6 KB (155.7 KB gz)`**.
+  - **Verification:** `repos/slice.js` unit suite **275/275 pass**; `repos/slicejs-cli` bundler/ESM/contract suites **51/51 pass**; full framework Playwright E2E **13/13 pass** (plus **15/15** on `--repeat-each=5` stability gate for Journeys 7, 8, and 13); `pnpm doctor` 0 errors; `pnpm verify:conclave` green; `pnpm lint:conclave` 0 errors.

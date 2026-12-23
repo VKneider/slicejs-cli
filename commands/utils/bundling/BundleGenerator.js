@@ -153,6 +153,8 @@ import {
   saveBundleConfig
 } from './emit/ManifestBuilder.js';
 
+import { compileNativeEsmBundles } from './emit/EsmBundleCompiler.js';
+
 export { resolveBuildTimestamp };
 
 export default class BundleGenerator {
@@ -178,9 +180,12 @@ export default class BundleGenerator {
       minify: !!options.minify,
       obfuscate: !!options.obfuscate,
       sourcemap: !!options.sourcemap,
-      hashFilenames: !!options.hashFilenames
+      hashFilenames: !!options.hashFilenames,
+      bundler: options.bundler === 'v2' ? 'v2' : 'esm'
     };
-    this.format = 'v2';
+    this.format = this.options.bundler === 'esm' ? 'esm' : 'v2';
+    this.esmChunks = new Map();
+    this.esmExternalPackages = new Map();
     this.sliceConfig = this.resolveSliceConfig();
     this.loadingPolicy = this.resolveLoadingPolicy();
 
@@ -263,7 +268,9 @@ export default class BundleGenerator {
     }
 
     this.determineStrategy();
-    await this.prepareExternalModules();
+    if (this.options.bundler !== 'esm') {
+      await this.prepareExternalModules();
+    }
     this.identifyCriticalComponents();
     this.assignRouteComponents();
 
@@ -297,6 +304,10 @@ export default class BundleGenerator {
    * Generates the physical bundle files (vendor-shared, critical, route bundles).
    */
   async generateBundleFiles() {
+    if (this.options.bundler === 'esm') {
+      return compileNativeEsmBundles(this);
+    }
+
     const files = [];
 
     await this.prepareVendorSharedDependencies();

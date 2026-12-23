@@ -78,7 +78,11 @@ export function buildBundleAnalysisReport(config, bundlesDir, options = {}) {
     const source = buf.toString('utf-8');
     const rawBytes = buf.length;
     const gzipBytes = zlib.gzipSync(buf).length;
-    const { cssBytes, htmlBytes } = measureEmbeddedAssets(source);
+    const measured = options.esmAssetSizes instanceof Map && options.esmAssetSizes.has(key)
+      ? options.esmAssetSizes.get(key)
+      : measureEmbeddedAssets(source);
+    const cssBytes = measured?.cssBytes || 0;
+    const htmlBytes = measured?.htmlBytes || 0;
     const jsBytes = Math.max(0, rawBytes - cssBytes - htmlBytes);
 
     byKey.set(key, {
@@ -105,6 +109,9 @@ export function buildBundleAnalysisReport(config, bundlesDir, options = {}) {
   for (const [key, entry] of Object.entries(config?.bundles?.routes || {})) {
     inspectFile(key, entry.file, key.startsWith('vendor-') ? 'vendor-isolated' : key.startsWith('shared-') ? 'shared' : 'route');
   }
+  for (const [chunkKey, chunkEntry] of Object.entries(config?.bundles?.chunks || {})) {
+    inspectFile(`chunk:${chunkKey}`, chunkEntry.file || chunkKey, 'esm-chunk');
+  }
 
   const bundles = Array.from(byKey.values());
   const totals = bundles.reduce(
@@ -120,14 +127,19 @@ export function buildBundleAnalysisReport(config, bundlesDir, options = {}) {
     { files: 0, rawBytes: 0, gzipBytes: 0, jsBytes: 0, cssBytes: 0, htmlBytes: 0 }
   );
 
-  // Compute exact First-Load JS per route (framework + transitive route bundles)
+  // Compute exact First-Load JS per route (framework + transitive route bundles + split ESM chunks)
   const frameworkInfo = byKey.get('framework');
+  const getEsmChunksForKey = (key) => {
+    if (key === 'critical') return config?.bundles?.critical?.esmChunks || [];
+    return config?.bundles?.routes?.[key]?.esmChunks || [];
+  };
   const routes = [];
   for (const [routePath, initialKeys] of Object.entries(config?.routeBundles || {})) {
     const resolvedKeys = resolveTransitiveBundleKeys(config, initialKeys);
     let rawBytes = frameworkInfo ? frameworkInfo.rawBytes : 0;
     let gzipBytes = frameworkInfo ? frameworkInfo.gzipBytes : 0;
     const loadedKeys = frameworkInfo ? ['framework'] : [];
+    const seenChunks = new Set();
 
     for (const key of resolvedKeys) {
       const info = byKey.get(key);
@@ -135,6 +147,16 @@ export function buildBundleAnalysisReport(config, bundlesDir, options = {}) {
       rawBytes += info.rawBytes;
       gzipBytes += info.gzipBytes;
       loadedKeys.push(key);
+
+      for (const chunkFile of getEsmChunksForKey(key)) {
+        if (seenChunks.has(chunkFile)) continue;
+        seenChunks.add(chunkFile);
+        const chunkInfo = byKey.get(`chunk:${chunkFile}`);
+        if (!chunkInfo) continue;
+        rawBytes += chunkInfo.rawBytes;
+        gzipBytes += chunkInfo.gzipBytes;
+        loadedKeys.push(chunkFile);
+      }
     }
 
     routes.push({
@@ -150,7 +172,16 @@ export function buildBundleAnalysisReport(config, bundlesDir, options = {}) {
   const topBundles = [...bundles].sort((a, b) => b.rawBytes - a.rawBytes || a.key.localeCompare(b.key));
 
   const externalPackages = [];
-  if (options.externalModulesByName instanceof Map) {
+  if (options.esmExternalPackages instanceof Map && options.esmExternalPackages.size > 0) {
+    for (const [name, rawBytes] of options.esmExternalPackages.entries()) {
+      externalPackages.push({
+        name,
+        rawBytes,
+        gzipBytes: Math.round(rawBytes * 0.32)
+      });
+    }
+    externalPackages.sort((a, b) => b.rawBytes - a.rawBytes || a.name.localeCompare(b.name));
+  } else if (options.externalModulesByName instanceof Map) {
     for (const [name, expression] of options.externalModulesByName.entries()) {
       const buf = Buffer.from(String(expression || ''), 'utf-8');
       externalPackages.push({

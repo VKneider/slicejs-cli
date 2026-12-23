@@ -27,7 +27,7 @@ ${security}
 
 error_page 404 /404.html;
 
-location ~* ^/bundles/slice-bundle\..+\.[0-9a-f]{8}\.js$ {
+location ~* ^/bundles/(?:slice-bundle|slice-chunk)\..+\.[0-9a-zA-Z_-]{8}\.js$ {
 ${security}
   add_header Cache-Control "public, max-age=31536000, immutable" always;
 }

@@ -117,12 +117,12 @@ describe('end-to-end: production build is correctly servable', () => {
         assert.equal(manifestRes.status, 200);
         const manifest = await manifestRes.json();
         assert.equal(manifest.production, true);
-        assert.equal(manifest.format, 'v2');
+        assert.equal(manifest.format, 'esm');
 
-        // 6. Every emitted bundle is served as JS and is syntactically valid.
+        // 6. Every emitted bundle and split ESM chunk is served as JS and is syntactically valid.
         const bundlesDir = path.join(distDir, 'bundles');
         const bundleFiles = (await fs.readdir(bundlesDir)).filter(
-          (f) => f.startsWith('slice-bundle.') && f.endsWith('.js')
+          (f) => (f.startsWith('slice-bundle.') || f.startsWith('slice-chunk.')) && f.endsWith('.js')
         );
         assert.ok(bundleFiles.length > 0, 'at least one bundle is produced');
         for (const file of bundleFiles) {
