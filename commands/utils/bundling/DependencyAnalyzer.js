@@ -6,9 +6,19 @@ import traverse from '@babel/traverse';
 import { getSrcPath, getComponentsJsPath, getConfigPath, getPath } from '../PathHelper.js';
 
 export default class DependencyAnalyzer {
+  static DEVTOOLS_COMPONENTS = new Set([
+    'Debugger',
+    'EventManagerDebugger',
+    'ContextManagerDebugger',
+    'TranslatorDebugger',
+    'LeakInspector',
+    'LogViewer'
+  ]);
+
   constructor(moduleUrl, options = {}) {
     this.moduleUrl = moduleUrl;
     this.silent = Boolean(options.silent);
+    this.includeDevtools = Boolean(options.includeDevtools);
     this.componentsPath = path.dirname(getComponentsJsPath(moduleUrl));
     this.frameworkComponentsPath = getPath(moduleUrl, 'node_modules', 'slicejs-web-framework', 'Slice', 'Components', 'Structural');
     this.routesPath = getSrcPath(moduleUrl, 'routes.js');
@@ -165,6 +175,7 @@ export default class DependencyAnalyzer {
               categoryType: categoryType,
               path: componentPath,
               dependencies: new Set(),
+              multiRouteTargets: [],
               usedBy: new Set(),
               routes: new Set(),
               size: 0
@@ -266,8 +277,10 @@ export default class DependencyAnalyzer {
       component.size = sizes.total;
       component.codeSize = sizes.code;
 
-      // Parse and extract dependencies
-      component.dependencies = await this.extractDependencies(content, jsFile);
+      // Parse and extract dependencies (MultiRoute path→component targets are
+      // recorded separately so lazy sub-views are not hoisted as eager shell deps).
+      component.multiRouteTargets = [];
+      component.dependencies = await this.extractDependencies(content, jsFile, component.multiRouteTargets);
     }
   }
 
@@ -365,40 +378,45 @@ export default class DependencyAnalyzer {
       enabled.add('Logger');
     }
 
-    if (config?.logger?.ui?.enabled) {
-      enabled.add('LogViewer');
-    }
-
-    if (config?.debugger?.enabled) {
-      enabled.add('Debugger');
-    }
-
     if (config?.events?.enabled) {
       enabled.add('EventManager');
-    }
-
-    if (config?.events?.ui?.enabled) {
-      enabled.add('EventManagerDebugger');
     }
 
     if (config?.context?.enabled) {
       enabled.add('ContextManager');
     }
 
-    if (config?.context?.ui?.enabled) {
-      enabled.add('ContextManagerDebugger');
-    }
-
-    if (config?.translator?.ui?.enabled) {
-      enabled.add('TranslatorDebugger');
-    }
-
     if (config?.themeManager?.enabled) {
       enabled.add('ThemeManager');
     }
 
-    if (config?.debugger?.leakInspector?.enabled) {
-      enabled.add('LeakInspector');
+    // Dev-only Structural UI panels are gated behind `!slice.isProduction()` in
+    // Slice.js and never mounted in production builds. Exclude them by default
+    // unless explicitly requested via `includeDevtools: true` (--include-devtools).
+    if (this.includeDevtools) {
+      if (config?.logger?.ui?.enabled) {
+        enabled.add('LogViewer');
+      }
+
+      if (config?.debugger?.enabled) {
+        enabled.add('Debugger');
+      }
+
+      if (config?.events?.ui?.enabled) {
+        enabled.add('EventManagerDebugger');
+      }
+
+      if (config?.context?.ui?.enabled) {
+        enabled.add('ContextManagerDebugger');
+      }
+
+      if (config?.translator?.ui?.enabled) {
+        enabled.add('TranslatorDebugger');
+      }
+
+      if (config?.debugger?.leakInspector?.enabled) {
+        enabled.add('LeakInspector');
+      }
     }
 
     return enabled;
@@ -406,9 +424,25 @@ export default class DependencyAnalyzer {
 
   /**
    * Extracts dependencies from a component file
+   * @param {string} code
+   * @param {string|null} [componentFilePath]
+   * @param {Array<{ path: string, component: string }>|null} [multiRouteTargetsOut]
    */
-  async extractDependencies(code, componentFilePath = null) {
+  async extractDependencies(code, componentFilePath = null, multiRouteTargetsOut = null) {
     const dependencies = new Set();
+    const seenMultiRouteTargets = new Set();
+    const recordMultiRouteTarget = (routePath, componentName) => {
+      if (!componentName) return;
+      if (routePath && Array.isArray(multiRouteTargetsOut)) {
+        const key = `${routePath}::${componentName}`;
+        if (!seenMultiRouteTargets.has(key)) {
+          seenMultiRouteTargets.add(key);
+          multiRouteTargetsOut.push({ path: routePath, component: componentName });
+        }
+        return;
+      }
+      dependencies.add(componentName);
+    };
     // `path` is shadowed by the Babel NodePath param inside visitors, so derive
     // the label here where `path` is still the node module.
     const componentLabel = componentFilePath ? path.basename(componentFilePath) : '';
@@ -685,15 +719,17 @@ export default class DependencyAnalyzer {
       const processObject = (node) => {
         if (!node || node.type !== 'ObjectExpression') return;
 
-        const componentProp = node.properties.find(p => p.key?.name === 'component');
+        const componentProp = node.properties.find(p => p.key?.name === 'component' || p.key?.value === 'component');
+        const pathProp = node.properties.find(p => p.key?.name === 'path' || p.key?.value === 'path');
         if (componentProp?.value) {
           const componentName = resolveStringValue(componentProp.value, scope);
+          const routePath = pathProp?.value ? resolveStringValue(pathProp.value, scope) : null;
           if (componentName) {
-            dependencies.add(componentName);
+            recordMultiRouteTarget(routePath, componentName);
           }
         }
 
-        const itemsProp = node.properties.find(p => p.key?.name === 'items');
+        const itemsProp = node.properties.find(p => p.key?.name === 'items' || p.key?.value === 'items');
         if (itemsProp?.value) {
           const itemsNode = resolveRoutesArray(itemsProp.value, scope);
           addMultiRouteDependencies(itemsNode, scope);
@@ -731,15 +767,17 @@ export default class DependencyAnalyzer {
 
         const routeObject = resolveObjectExpression(routeElement, scope) || routeElement;
         if (routeObject?.type === 'ObjectExpression') {
-          const componentProp = routeObject.properties.find(p => p.key?.name === 'component');
+          const componentProp = routeObject.properties.find(p => p.key?.name === 'component' || p.key?.value === 'component');
+          const pathProp = routeObject.properties.find(p => p.key?.name === 'path' || p.key?.value === 'path');
           if (componentProp?.value) {
             const componentName = resolveStringValue(componentProp.value, scope);
+            const routePath = pathProp?.value ? resolveStringValue(pathProp.value, scope) : null;
             if (componentName) {
-              dependencies.add(componentName);
+              recordMultiRouteTarget(routePath, componentName);
             }
           }
 
-          const itemsProp = routeObject.properties.find(p => p.key?.name === 'items');
+          const itemsProp = routeObject.properties.find(p => p.key?.name === 'items' || p.key?.value === 'items');
           if (itemsProp?.value) {
             const itemsNode = resolveRoutesArray(itemsProp.value, scope);
             addMultiRouteDependencies(itemsNode, scope);
@@ -775,7 +813,26 @@ export default class DependencyAnalyzer {
             const routesProp = args[1].properties.find(p => p.key?.name === 'routes');
             if (routesProp) {
               const routesArrayNode = resolveRoutesArray(routesProp.value, path.scope);
-              addMultiRouteDependencies(routesArrayNode);
+              addMultiRouteDependencies(routesArrayNode, path.scope);
+            }
+          }
+          // DomService.reconcile(container, items, { component: 'Row', ... })
+          else if (
+            callee.type === 'MemberExpression' &&
+            callee.property?.name === 'reconcile' &&
+            args.length >= 3
+          ) {
+            const optsNode = resolveObjectExpression(args[2], path.scope);
+            if (optsNode?.type === 'ObjectExpression') {
+              const compProp = optsNode.properties.find(
+                (p) => p.type === 'ObjectProperty' && (p.key?.name === 'component' || p.key?.value === 'component')
+              );
+              if (compProp?.value) {
+                const resolvedName = resolveStringValue(compProp.value, path.scope);
+                if (resolvedName) {
+                  dependencies.add(resolvedName);
+                }
+              }
             }
           }
           // Regular slice.build() calls. Resolve the component name statically:
@@ -845,35 +902,104 @@ export default class DependencyAnalyzer {
         plugins: ['jsx']
       });
 
-      let currentRoute = null;
       const self = this; // Save reference to instance
+      const normalizeFullPath = (base, segment) => {
+        const merged = `${base || ''}${segment || ''}`.replace(/\/+/g, '/');
+        return merged.length > 1 ? merged.replace(/\/+$/, '') || '/' : '/';
+      };
+      const readProp = (obj, propName) =>
+        obj?.properties?.find((p) => p.type === 'ObjectProperty' && (p.key?.name === propName || p.key?.value === propName))?.value || null;
 
-      traverse.default(ast, {
-        ObjectExpression(path) {
-          // Look for route objects: { path: '/', component: 'HomePage' }
-          const properties = path.node.properties;
-          const pathProp = properties.find(p => p.key?.name === 'path');
-          const componentProp = properties.find(p => p.key?.name === 'component');
+      const registerRouteObject = (objNode, basePath = '', parentComponent = null) => {
+        if (!objNode || objNode.type !== 'ObjectExpression') return;
+        const pathVal = self.extractStringValue(readProp(objNode, 'path'));
+        const compVal = self.extractStringValue(readProp(objNode, 'component'));
+        const fullPath = pathVal ? normalizeFullPath(basePath, pathVal) : basePath;
 
-          if (pathProp && componentProp) {
-            const routePath = pathProp.value.value;
-            const componentName = componentProp.value.value;
+        if (pathVal && compVal) {
+          const entry = {
+            path: fullPath,
+            component: compVal,
+            parentComponent,
+            dependencies: new Set(parentComponent ? [parentComponent, compVal] : [compVal])
+          };
+          self.routes.set(fullPath, entry);
 
-            currentRoute = {
-              path: routePath,
-              component: componentName,
-              dependencies: new Set([componentName])
-            };
+          if (self.components.has(compVal)) {
+            self.components.get(compVal).routes.add(fullPath);
+          }
+          if (parentComponent && self.components.has(parentComponent)) {
+            self.components.get(parentComponent).routes.add(fullPath);
+          }
+        }
 
-            self.routes.set(routePath, currentRoute);
-
-            // Mark the component as used by this route
-            if (self.components.has(componentName)) {
-              self.components.get(componentName).routes.add(routePath);
+        const childrenVal = readProp(objNode, 'children');
+        if (childrenVal?.type === 'ArrayExpression') {
+          for (const child of childrenVal.elements || []) {
+            if (child?.type === 'ObjectExpression') {
+              registerRouteObject(child, fullPath, compVal || parentComponent);
             }
           }
         }
-      });
+      };
+
+      // Prefer walking the top-level routes array so nested `children` get their
+      // composed fullPath (e.g. '/Documentation' + '/Slice' -> '/Documentation/Slice').
+      const topBindings = new Map();
+      let exportedRoutesArray = null;
+      for (const stmt of ast.program.body || []) {
+        if (stmt.type === 'VariableDeclaration') {
+          for (const decl of stmt.declarations || []) {
+            if (decl.id?.type === 'Identifier' && decl.init) {
+              topBindings.set(decl.id.name, decl.init);
+            }
+          }
+        } else if (stmt.type === 'ExportDefaultDeclaration') {
+          const d = stmt.declaration;
+          if (d?.type === 'ArrayExpression') exportedRoutesArray = d;
+          else if (d?.type === 'Identifier' && topBindings.get(d.name)?.type === 'ArrayExpression') {
+            exportedRoutesArray = topBindings.get(d.name);
+          }
+        } else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration') {
+          for (const decl of stmt.declaration.declarations || []) {
+            if (decl.id?.type === 'Identifier' && decl.id.name === 'routes' && decl.init?.type === 'ArrayExpression') {
+              exportedRoutesArray = decl.init;
+            }
+          }
+        }
+      }
+
+      if (exportedRoutesArray) {
+        for (const el of exportedRoutesArray.elements || []) {
+          if (el?.type === 'ObjectExpression') {
+            registerRouteObject(el, '', null);
+          }
+        }
+      } else {
+        traverse.default(ast, {
+          ObjectExpression(path) {
+            const properties = path.node.properties;
+            const pathProp = properties.find(p => p.key?.name === 'path');
+            const componentProp = properties.find(p => p.key?.name === 'component');
+
+            if (pathProp && componentProp) {
+              const routePath = pathProp.value.value;
+              const componentName = componentProp.value.value;
+
+              self.routes.set(routePath, {
+                path: routePath,
+                component: componentName,
+                parentComponent: null,
+                dependencies: new Set([componentName])
+              });
+
+              if (self.components.has(componentName)) {
+                self.components.get(componentName).routes.add(routePath);
+              }
+            }
+          }
+        });
+      }
 
       // Detect and store route groups based on MultiRoute usage
       this.routeGroups = this.detectRouteGroups();

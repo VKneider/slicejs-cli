@@ -207,6 +207,7 @@ export default async function build(options = {}) {
       strictExternal: options.strictExternal,
       sourcemap: options.sourcemap,
       hashFilenames: options.hashFilenames,
+      includeDevtools: Boolean(options.includeDevtools),
       silent
     });
   } catch (error) {

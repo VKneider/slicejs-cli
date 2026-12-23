@@ -31,7 +31,10 @@ export default async function bundle(options = {}) {
     }
 
     // Phase 1: Analysis
-    const analyzer = new DependencyAnalyzer(import.meta.url, { silent });
+    const analyzer = new DependencyAnalyzer(import.meta.url, {
+      silent,
+      includeDevtools: Boolean(options.includeDevtools)
+    });
     const analysisData = await analyzer.analyze();
     analyzer.reportDynamicBuildWarnings();
 

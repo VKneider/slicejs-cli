@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `slice build --include-devtools`: opt-in flag to include dev-only Structural DevTools panels in the
+  production `slice-bundle.framework.js` bundle (excluded by default).
+- `DependencyAnalyzer`: statically detects `DomService.reconcile(container, items, { component })`
+  component literals/constants and composes `fullPath` for nested `children` routes in `src/routes.js`.
+
+### Changed
+
+- **Production bundle size optimization (Phase 1 — `slicejs-cli:0006`):**
+  - Dev-only Structural DevTools panels (`Debugger`, `EventManagerDebugger`,
+    `ContextManagerDebugger`, `TranslatorDebugger`, `LeakInspector`, `LogViewer`) are excluded from
+    production `slice-bundle.framework.js` by default (~39%–53% smaller framework bundles).
+  - `ExternalModuleBundler` performs selective named-export tree-shaking (`export { ... }`) for bare
+    npm packages when no namespace/dynamic/side-effect import exists, falling back cleanly to
+    `export *` otherwise (e.g., Conclave's `lucide` drops from ~468 KB to ~20 KB).
+  - Embedded component `.css` and `.html` assets inside production bundles are minified when
+    `minify` is enabled (CSS via `esbuild.transform`, HTML preserving `<pre>`/`<code>`/`<textarea>`).
+  - App Shell `MultiRoute` views with static paths are bundled per route path instead of hoisting
+    every sibling view into `shared-core` (cutting `slicejs-components`'s `shared-core.js` from
+    5.0 MB to 1.15 MB, -77%).
+  - `rebalanceBundlesByBudget` merges the two smallest bundles instead of snowballing overflow
+    routes into a single tail mega-bundle, and `per-route` builds preserve one lazy chunk per route.
+
 ## [4.7.0] - 2026-12-14
 
 ### Added

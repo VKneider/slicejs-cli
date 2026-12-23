@@ -400,6 +400,7 @@ buildCommand
   .option("--sourcemap", "Emit a source map (.map) next to each minified bundle")
   .option("--hash-filenames", "Add a content hash to bundle filenames for immutable CDN caching")
   .option("--compress", "Precompress dist assets to .gz and .br (brotli) for static serving")
+  .option("--include-devtools", "Include dev-only Structural DevTools panels in the production framework bundle")
   .option("--skip-clean", "Skip cleaning dist before build")
   .option("--json", "Print machine-readable JSON build report, findings, and next steps");
 

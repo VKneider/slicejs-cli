@@ -23,7 +23,62 @@
 // go through this wrapper (team rule: external libraries stay behind an
 // internal abstraction).
 
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
+
+/**
+ * Minifies a component CSS stylesheet using esbuild (zero extra dependencies;
+ * keeps esbuild encapsulated inside ExternalModuleBundler). Falls back to the
+ * raw CSS if esbuild cannot parse a non-standard snippet.
+ * @param {string|null|undefined} css
+ * @returns {Promise<string|null|undefined>}
+ */
+export async function minifyCss(css) {
+  if (typeof css !== 'string' || css.trim().length === 0) return css;
+  try {
+    const res = await transform(css, { loader: 'css', minify: true, legalComments: 'none' });
+    return res.code.trim();
+  } catch {
+    return css;
+  }
+}
+
+const PRESERVED_HTML_TAG_RE = /<(pre|code|textarea|script|style)\b[^>]*>[\s\S]*?<\/\1>/gi;
+
+/**
+ * Safely minifies a component HTML template for bundle embedding:
+ * - Preserves <pre>, <code>, <textarea>, <script>, and <style> contents verbatim
+ * - Strips HTML comments
+ * - Collapses multiline/indent whitespace without deleting single spaces
+ *   between inline elements or touching attribute values
+ * @param {string|null|undefined} html
+ * @returns {string|null|undefined}
+ */
+export function minifyHtml(html) {
+  if (typeof html !== 'string' || html.trim().length === 0) return html;
+
+  const placeholders = [];
+  let work = html.replace(PRESERVED_HTML_TAG_RE, (match) => {
+    const token = `__SLICE_HTML_KEEP_${placeholders.length}__`;
+    placeholders.push(match);
+    return token;
+  });
+
+  // Strip HTML comments (keep IE conditionals if any, though unused in modern ESM)
+  work = work.replace(/<!--[\s\S]*?-->/g, '');
+
+  // Collapse newline + indentation between tags; preserve a single space when
+  // whitespace exists on the same line between inline tags.
+  work = work
+    .replace(/>\s*\n\s*</g, '><')
+    .replace(/\s*\n\s*/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  for (let i = 0; i < placeholders.length; i += 1) {
+    work = work.replace(`__SLICE_HTML_KEEP_${i}__`, () => placeholders[i]);
+  }
+  return work;
+}
 
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 
@@ -167,34 +222,78 @@ export default class ExternalModuleBundler {
   /**
    * Bundles a bare package into a self-contained module expression.
    *
+   * When `needsNamespace` is false and `namedExports` is provided, esbuild is
+   * given an explicit named re-export entry (`export { A, B } from "pkg"`) so
+   * tree-shaking drops unused exports (e.g. 89 icons from `lucide` instead of
+   * all 1,500+). Falls back to `export *` whenever any consumer uses a
+   * namespace import, dynamic import, side-effect import, or legacy call shape.
+   *
    * @param {string} specifier e.g. 'dayjs', '@scope/pkg', 'lodash/fp'
    * @param {object} [usage]
    * @param {boolean} [usage.needsDefault] Whether any consumer default-imports it.
+   * @param {boolean} [usage.needsNamespace] Whether any consumer namespace/dynamic-imports it.
+   * @param {string[]|Set<string>|null} [usage.namedExports] Named exports imported across the project.
    * @returns {Promise<{ name: string, expression: string, warnings: string[] }>}
    * @throws when esbuild cannot resolve or bundle the package.
    */
   async bundle(specifier, usage = {}) {
     const needsDefault = usage.needsDefault !== false; // default true unless explicitly false
-    const cacheKey = `${specifier}::${needsDefault}`;
+    const hasNamedSpec = usage.namedExports !== undefined && usage.namedExports !== null;
+    const namedList = hasNamedSpec
+      ? Array.from(new Set(Array.from(usage.namedExports).filter((n) => typeof n === 'string' && n.length > 0))).sort()
+      : null;
+    // Tree-shake only when the caller explicitly tells us no namespace/dynamic
+    // import exists AND we have concrete symbols (or default-only) to export.
+    const useSelectiveTreeShake =
+      usage.needsNamespace === false &&
+      namedList !== null &&
+      (namedList.length > 0 || needsDefault);
+
+    const cacheKey = useSelectiveTreeShake
+      ? `${specifier}::d=${needsDefault ? 1 : 0}::ns=0::n=${namedList.join(',')}`
+      : `${specifier}::d=${needsDefault ? 1 : 0}::ns=1`;
     if (this.cache.has(cacheKey)) {
       return this.cache.get(cacheKey);
     }
 
+    const entryUsage = useSelectiveTreeShake
+      ? { needsDefault, namedExports: namedList, selective: true }
+      : { needsDefault, namedExports: null, selective: false };
+
     let result;
     try {
-      result = await this.runEsbuild(this.buildVirtualEntry(specifier, needsDefault));
+      result = await this.runEsbuild(this.buildVirtualEntry(specifier, entryUsage));
     } catch (error) {
+      const errText = this.formatEsbuildError(error);
       // A package with no default export makes the explicit default re-export
-      // fail; retry with a namespace-only entry so named-only ESM packages still
-      // resolve (esp. for dynamic imports, which request the default blindly).
-      if (needsDefault && /default/i.test(this.formatEsbuildError(error))) {
+      // fail; retry without the default re-export so named-only ESM packages
+      // still resolve (esp. for dynamic imports, which request the default blindly).
+      if (needsDefault && /default/i.test(errText)) {
         try {
-          result = await this.runEsbuild(this.buildVirtualEntry(specifier, false));
+          result = await this.runEsbuild(this.buildVirtualEntry(specifier, { ...entryUsage, needsDefault: false }));
         } catch (retryError) {
-          throw new Error(`Could not bundle external dependency "${specifier}": ${this.formatEsbuildError(retryError)}`, { cause: retryError });
+          // If selective named exports failed on a CJS package where esbuild
+          // cannot statically validate named re-exports, fall back to `export *`.
+          if (useSelectiveTreeShake) {
+            try {
+              result = await this.runEsbuild(this.buildVirtualEntry(specifier, { needsDefault: false, selective: false }));
+            } catch (fallbackError) {
+              throw new Error(`Could not bundle external dependency "${specifier}": ${this.formatEsbuildError(fallbackError)}`, { cause: fallbackError });
+            }
+          } else {
+            throw new Error(`Could not bundle external dependency "${specifier}": ${this.formatEsbuildError(retryError)}`, { cause: retryError });
+          }
+        }
+      } else if (useSelectiveTreeShake) {
+        // CommonJS packages with dynamic exports can reject `export { name } from "pkg"`;
+        // fall back safely to full `export *` rather than breaking the build.
+        try {
+          result = await this.runEsbuild(this.buildVirtualEntry(specifier, { needsDefault, selective: false }));
+        } catch (fallbackError) {
+          throw new Error(`Could not bundle external dependency "${specifier}": ${this.formatEsbuildError(fallbackError)}`, { cause: fallbackError });
         }
       } else {
-        throw new Error(`Could not bundle external dependency "${specifier}": ${this.formatEsbuildError(error)}`, { cause: error });
+        throw new Error(`Could not bundle external dependency "${specifier}": ${errText}`, { cause: error });
       }
     }
 
@@ -252,15 +351,37 @@ export default class ExternalModuleBundler {
   }
 
   /**
-   * Virtual entry re-exporting the target package. `export *` covers named +
-   * namespace usage; the explicit default re-export is added only when a
-   * consumer actually default-imports the package, so ESM packages without a
-   * default export don't fail to build when nobody asked for their default.
+   * Virtual entry re-exporting the target package.
+   * - Selective mode: re-exports only the named/default symbols actually
+   *   imported across the project so esbuild tree-shakes unused library code.
+   * - Full mode: `export *` covers namespace/dynamic/side-effect usage; the
+   *   explicit default re-export is added only when needed.
    */
-  buildVirtualEntry(specifier, needsDefault) {
+  buildVirtualEntry(specifier, usageOrNeedsDefault) {
     const spec = JSON.stringify(specifier);
-    const lines = [`export * from ${spec};`];
-    if (needsDefault) {
+    const opts = typeof usageOrNeedsDefault === 'boolean'
+      ? { needsDefault: usageOrNeedsDefault, selective: false, namedExports: null }
+      : (usageOrNeedsDefault || { needsDefault: true, selective: false, namedExports: null });
+
+    const lines = [];
+    if (opts.selective) {
+      if (Array.isArray(opts.namedExports) && opts.namedExports.length > 0) {
+        const list = opts.namedExports
+          .map((name) => (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name)))
+          .join(', ');
+        lines.push(`export { ${list} } from ${spec};`);
+      }
+      if (opts.needsDefault) {
+        lines.push(`export { default } from ${spec};`);
+      }
+      if (lines.length === 0) {
+        lines.push(`export * from ${spec};`);
+      }
+      return lines.join('\n');
+    }
+
+    lines.push(`export * from ${spec};`);
+    if (opts.needsDefault) {
       lines.push(`export { default } from ${spec};`);
     }
     return lines.join('\n');

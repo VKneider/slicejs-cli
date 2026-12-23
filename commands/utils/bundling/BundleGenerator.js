@@ -7,7 +7,7 @@ import traverse from '@babel/traverse';
 import { minifyJs, bundleOptions } from '../JsMinifier.js';
 import { describeSyntaxError } from '../SourceDiagnostics.js';
 import { getSrcPath, getComponentsJsPath, getDistPath, getConfigPath, getProjectRoot } from '../PathHelper.js';
-import ExternalModuleBundler from './ExternalModuleBundler.js';
+import ExternalModuleBundler, { minifyCss, minifyHtml } from './ExternalModuleBundler.js';
 
 /**
  * Build timestamp honoring SOURCE_DATE_EPOCH for reproducible builds. When the
@@ -324,14 +324,149 @@ export default class BundleGenerator {
       this.assignPerRouteBundles(criticalNames);
     }
 
+    this.ensureUnassignedMultiRouteTargets(criticalNames);
     this.extractSharedComponents(criticalNames);
+
+    // In `per-route` strategy (large apps with many distinct routes), each
+    // page only downloads its own route bundle + shared-core + critical, so
+    // capping total emitted route files at 12 would collapse dozens of lazy
+    // pages into huge chunks. Keep the request cap for hybrid/global builds,
+    // and let per-route builds preserve one lazy chunk per route.
+    const effectiveMaxRequests = this.config.strategy === 'per-route'
+      ? Math.max(this.config.maxRouteRequests, Object.keys(this.bundles.routes).length)
+      : this.config.maxRouteRequests;
+
     this.rebalanceBundlesByBudget(this.bundles.routes, {
       maxBundleSize: this.config.maxRouteBundleSize,
-      maxRequests: this.config.maxRouteRequests,
+      maxRequests: effectiveMaxRequests,
       // shared-core is referenced by route bundles via `dependencies: ['shared-core']`;
       // pin it so the rebalancer never splits/merges it and breaks those references.
       pinnedKeys: new Set(['shared-core'])
     });
+  }
+
+  /**
+   * Matches a concrete route path against a static or `${param}` MultiRoute pattern.
+   * @param {string} pattern
+   * @param {string} actualPath
+   * @returns {boolean}
+   */
+  matchRoutePath(pattern, actualPath) {
+    if (typeof pattern !== 'string' || typeof actualPath !== 'string') return false;
+    const norm = (p) => {
+      const clean = p.split(/[?#]/)[0] || '/';
+      return clean.length > 1 ? clean.replace(/\/+$/, '') : clean;
+    };
+    const normPattern = norm(pattern);
+    const normActual = norm(actualPath);
+    if (normPattern.toLowerCase() === normActual.toLowerCase()) return true;
+    if (!normPattern.includes('${')) return false;
+
+    const escaped = normPattern
+      .replace(/[.*+?^${}()|[\]\\]/g, (ch) => (ch === '$' || ch === '{' || ch === '}' ? ch : `\\${ch}`))
+      .replace(/\$\{[^}]+\}/g, '([^/]+)');
+    try {
+      return new RegExp(`^${escaped}$`, 'i').test(normActual);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Collects all reachable components for a specific route path, following
+   * MultiRoute targets selectively so unmatched sibling views stay lazy.
+   * @param {string} componentName
+   * @param {string|null} [routePath]
+   * @param {string|null} [parentComponent]
+   * @returns {Array<object>}
+   */
+  getRouteComponentsForPath(componentName, routePath = null, parentComponent = null) {
+    const result = [];
+    const visited = new Set();
+    const byName = new Map((this.analysisData.components || []).map((c) => [c.name, c]));
+
+    const traverse = (name) => {
+      if (!name || visited.has(name)) return;
+      visited.add(name);
+
+      const component = byName.get(name);
+      if (!component) return;
+
+      result.push(component);
+
+      for (const dep of component.dependencies || []) {
+        traverse(dep);
+      }
+
+      const targets = Array.isArray(component.multiRouteTargets) ? component.multiRouteTargets : [];
+      if (targets.length > 0) {
+        if (routePath) {
+          for (const target of targets) {
+            if (target?.path && this.matchRoutePath(target.path, routePath)) {
+              traverse(target.component);
+            }
+          }
+        } else {
+          for (const target of targets) {
+            if (target?.component) traverse(target.component);
+          }
+        }
+      }
+    };
+
+    if (parentComponent) traverse(parentComponent);
+    traverse(componentName);
+    return result;
+  }
+
+  /**
+   * Ensures every MultiRoute target reachable from any route ends up in a
+   * bundle even if its sub-path was not explicitly duplicated in `routes.js`.
+   * @param {Set<string>} criticalNames
+   */
+  ensureUnassignedMultiRouteTargets(criticalNames) {
+    const assigned = new Set(criticalNames);
+    for (const bundle of Object.values(this.bundles.routes)) {
+      for (const comp of bundle.components || []) {
+        if (comp?.name) assigned.add(comp.name);
+      }
+    }
+
+    const allTargets = [];
+    for (const comp of this.analysisData.components || []) {
+      for (const target of comp.multiRouteTargets || []) {
+        if (target?.component) allTargets.push(target);
+      }
+    }
+
+    for (const target of allTargets) {
+      if (assigned.has(target.component)) continue;
+      const routeComponents = this.getRouteComponentsForPath(target.component, target.path || null);
+      const uniqueComponents = routeComponents.filter(
+        (comp) => !criticalNames.has(comp.name) && this.isComponentAllowedByLoadingPolicy(comp)
+      );
+      if (uniqueComponents.length === 0) continue;
+
+      const targetPath = target.path || `/__multiroute/${target.component}`;
+      const routeKey = this.routeToFileName(targetPath);
+      if (!this.bundles.routes[routeKey]) {
+        const sorted = this.sortComponentsByName(uniqueComponents);
+        this.bundles.routes[routeKey] = {
+          path: targetPath,
+          components: sorted,
+          size: sorted.reduce((sum, c) => sum + c.size, 0),
+          file: `slice-bundle.${routeKey}.js`
+        };
+      } else {
+        const merged = this.dedupeComponentsByName([
+          ...(this.bundles.routes[routeKey].components || []),
+          ...uniqueComponents
+        ]);
+        this.bundles.routes[routeKey].components = merged;
+        this.bundles.routes[routeKey].size = merged.reduce((sum, c) => sum + c.size, 0);
+      }
+      for (const comp of uniqueComponents) assigned.add(comp.name);
+    }
   }
 
   /**
@@ -340,21 +475,12 @@ export default class BundleGenerator {
   assignPerRouteBundles(criticalNames) {
     for (const route of this.analysisData.routes) {
       const routePath = route.path;
-      // Get all route dependencies
-      const routeComponents = this.getRouteComponents(route.component);
-
-      // Include dependencies for all route components
-      const allComponents = new Set();
-      for (const comp of routeComponents) {
-        allComponents.add(comp);
-        const dependencies = this.getComponentDependencies(comp);
-        for (const dep of dependencies) {
-          allComponents.add(dep);
-        }
-      }
+      // Follow MultiRoute targets matching this concrete path only, so sibling
+      // views inside an App Shell stay in their own lazy route bundles.
+      const routeComponents = this.getRouteComponentsForPath(route.component, routePath, route.parentComponent || null);
 
       // Filter those already in critical
-      const uniqueComponents = Array.from(allComponents).filter(comp =>
+      const uniqueComponents = this.dedupeComponentsByName(routeComponents).filter(comp =>
         !criticalNames.has(comp.name) && this.isComponentAllowedByLoadingPolicy(comp)
       );
 
@@ -402,32 +528,50 @@ export default class BundleGenerator {
   assignHybridBundles(criticalNames) {
     const routeGroups = new Map();
 
-    // First, handle MultiRoute groups
+    // First, handle MultiRoute groups. When the shell component declares static
+    // MultiRoute path→component targets (App Shell pattern), emit one route
+    // bundle per sub-path so shared shell/UI goes into `shared-core` while each
+    // view stays lazy. Otherwise fall back to the grouped multiroute bundle.
     if (this.analysisData.routeGroups) {
       for (const [groupKey, groupData] of this.analysisData.routeGroups) {
         if (groupData.type === 'multiroute') {
-          // Create a bundle for this MultiRoute group
-          const allComponents = new Set();
-
-          // Add the main component (MultiRoute handler)
           const mainComponent = this.analysisData.components.find(c => c.name === groupData.component);
-          if (mainComponent) {
-            allComponents.add(mainComponent);
+          const hasPathTargets = Boolean(
+            mainComponent &&
+            Array.isArray(mainComponent.multiRouteTargets) &&
+            mainComponent.multiRouteTargets.some((t) => Boolean(t?.path))
+          );
 
-            // Add all components used by this MultiRoute
-            const routeComponents = this.getRouteComponents(mainComponent.name);
-            for (const comp of routeComponents) {
+          if (hasPathTargets && Array.isArray(groupData.routes) && groupData.routes.length > 0) {
+            for (const routePath of groupData.routes) {
+              const routeComponents = this.getRouteComponentsForPath(mainComponent.name, routePath);
+              const uniqueComponents = this.dedupeComponentsByName(routeComponents).filter(comp =>
+                !criticalNames.has(comp.name) && this.isComponentAllowedByLoadingPolicy(comp)
+              );
+              if (uniqueComponents.length === 0) continue;
+
+              const routeKey = this.routeToFileName(routePath);
+              const totalSize = uniqueComponents.reduce((sum, c) => sum + c.size, 0);
+              this.bundles.routes[routeKey] = {
+                path: routePath,
+                components: this.sortComponentsByName(uniqueComponents),
+                size: totalSize,
+                file: `slice-bundle.${routeKey}.js`
+              };
+              if (this.verbose) console.log(`✔ Bundle ${routeKey}: ${uniqueComponents.length} components, ${(totalSize / 1024).toFixed(1)} KB (MultiRoute ${routePath})`);
+            }
+            continue;
+          }
+
+          // Fallback: group all MultiRoute paths when no per-path targets exist
+          const allComponents = new Set();
+          if (mainComponent) {
+            for (const comp of this.getRouteComponentsForPath(mainComponent.name, null)) {
               allComponents.add(comp);
-              // Add transitive dependencies
-              const dependencies = this.getComponentDependencies(comp);
-              for (const dep of dependencies) {
-                allComponents.add(dep);
-              }
             }
           }
 
-          // Filter those already in critical
-          const uniqueComponents = Array.from(allComponents).filter(comp =>
+          const uniqueComponents = this.dedupeComponentsByName(Array.from(allComponents)).filter(comp =>
             !criticalNames.has(comp.name) && this.isComponentAllowedByLoadingPolicy(comp)
           );
 
@@ -723,31 +867,45 @@ export default class BundleGenerator {
     }
 
     // Merge only among non-pinned bundles, but count pinned ones toward the
-    // request budget. Never merge below one non-pinned bundle.
+    // request budget. Always merge the two SMALLEST bundles (deterministic
+    // tie-break by key) instead of repeatedly folding into the last key, which
+    // previously snowballed dozens of routes into a single mega-bundle.
     const pinnedCount = Object.keys(pinned).length;
     const keys = Object.keys(rebalanced).sort((a, b) => a.localeCompare(b));
     while (keys.length + pinnedCount > maxRequests && keys.length > 1) {
-      const lastKey = keys.pop();
-      const targetKey = keys[keys.length - 1];
-      if (!lastKey || !targetKey) break;
+      keys.sort((a, b) => {
+        const sizeDiff = (rebalanced[a]?.size || 0) - (rebalanced[b]?.size || 0);
+        // Break equal-size ties from the lexicographic tail so equal-size merges
+        // stay backward-compatible (e.g. gamma merges into beta) while uneven
+        // bundles always merge the two smallest chunks.
+        return sizeDiff !== 0 ? sizeDiff : b.localeCompare(a);
+      });
+      const firstKey = keys[0];
+      const secondKey = keys[1];
+      if (!firstKey || !secondKey) break;
+      const [targetKey, dropKey] = firstKey.localeCompare(secondKey) <= 0
+        ? [firstKey, secondKey]
+        : [secondKey, firstKey];
+
       const mergedComponents = this.dedupeComponentsByName([
         ...(rebalanced[targetKey].components || []),
-        ...(rebalanced[lastKey].components || [])
+        ...(rebalanced[dropKey].components || [])
       ]);
       const mergedPaths = [
         ...this.getBundlePaths(rebalanced[targetKey]),
-        ...this.getBundlePaths(rebalanced[lastKey])
+        ...this.getBundlePaths(rebalanced[dropKey])
       ];
       const mergedDependencies = this.mergeBundleDependencies(
         rebalanced[targetKey].dependencies || [],
-        rebalanced[lastKey].dependencies || []
+        rebalanced[dropKey].dependencies || []
       );
 
       rebalanced[targetKey].components = mergedComponents;
       rebalanced[targetKey].size = this.componentsBudgetSize(mergedComponents);
       rebalanced[targetKey].dependencies = mergedDependencies;
       this.setBundlePaths(rebalanced[targetKey], mergedPaths);
-      delete rebalanced[lastKey];
+      delete rebalanced[dropKey];
+      keys.splice(keys.indexOf(dropKey), 1);
     }
 
     Object.keys(bundles).forEach((key) => delete bundles[key]);
@@ -1375,23 +1533,28 @@ export default class BundleGenerator {
 
   /**
    * Extracts bare-package imports from a component's source. Returns one entry
-   * per unique bare specifier with the merged local bindings and whether any
-   * consumer needs the default export (default import or namespace import).
+   * per unique bare specifier with the merged local bindings, whether any
+   * consumer needs the default export, whether a namespace/dynamic/side-effect
+   * import prevents selective tree-shaking, and the set of imported named exports.
    * @param {string} code
-   * @returns {Array<{ name: string, bindings: Array, needsDefault: boolean }>}
+   * @returns {Array<{ name: string, bindings: Array, needsDefault: boolean, needsNamespace: boolean, namedExports: Set<string> }>}
    */
   analyzeBareImports(code) {
     const byName = new Map();
 
-    const record = (name, bindings, needsDefault) => {
+    const record = (name, bindings, { needsDefault = false, needsNamespace = false, namedExports = [] } = {}) => {
       if (!ExternalModuleBundler.isBareSpecifier(name)) return;
       if (!this.isExternalAllowed(name)) return;
       if (!byName.has(name)) {
-        byName.set(name, { name, bindings: [], needsDefault: false });
+        byName.set(name, { name, bindings: [], needsDefault: false, needsNamespace: false, namedExports: new Set() });
       }
       const entry = byName.get(name);
       entry.bindings.push(...bindings);
       entry.needsDefault = entry.needsDefault || needsDefault;
+      entry.needsNamespace = entry.needsNamespace || needsNamespace;
+      for (const expName of namedExports) {
+        if (expName) entry.namedExports.add(expName);
+      }
     };
 
     try {
@@ -1401,26 +1564,37 @@ export default class BundleGenerator {
           const source = pathNode.node.source?.value;
           if (typeof source !== 'string') return;
 
+          const specs = pathNode.node.specifiers || [];
           const bindings = [];
+          const namedExports = [];
           let needsDefault = false;
+          // Side-effect-only import (`import 'pkg'`) must keep full module semantics.
+          let needsNamespace = specs.length === 0;
 
-          for (const spec of pathNode.node.specifiers || []) {
+          for (const spec of specs) {
             if (spec.type === 'ImportDefaultSpecifier') {
               bindings.push({ type: 'default', importedName: 'default', localName: spec.local.name });
               needsDefault = true;
             } else if (spec.type === 'ImportNamespaceSpecifier') {
               bindings.push({ type: 'namespace', localName: spec.local.name });
               needsDefault = true; // namespace may read `.default`
+              needsNamespace = true;
             } else if (spec.type === 'ImportSpecifier') {
+              const importedName = spec.imported?.name ?? spec.imported?.value;
               bindings.push({
                 type: 'named',
-                importedName: spec.imported?.name ?? spec.imported?.value,
+                importedName,
                 localName: spec.local.name
               });
+              if (importedName === 'default') {
+                needsDefault = true;
+              } else if (importedName) {
+                namedExports.push(importedName);
+              }
             }
           }
 
-          record(source, bindings, needsDefault);
+          record(source, bindings, { needsDefault, needsNamespace, namedExports });
         },
 
         // Re-exports from a bare package (`export * from 'pkg'`,
@@ -1429,24 +1603,36 @@ export default class BundleGenerator {
         // is handled in transformDependencyStatement.
         ExportAllDeclaration(pathNode) {
           const source = pathNode.node.source?.value;
-          if (typeof source === 'string') record(source, [], false);
+          if (typeof source === 'string') {
+            record(source, [], { needsDefault: false, needsNamespace: true });
+          }
         },
 
         ExportNamedDeclaration(pathNode) {
           const source = pathNode.node.source?.value;
           if (typeof source !== 'string') return;
-          // `export { default as X } from 'pkg'` needs the package default built.
-          const needsDefault = (pathNode.node.specifiers || []).some((s) => s.local?.name === 'default');
-          record(source, [], needsDefault);
+          const specs = pathNode.node.specifiers || [];
+          const namedExports = [];
+          let needsDefault = false;
+          let needsNamespace = false;
+          for (const s of specs) {
+            if (s.type === 'ExportNamespaceSpecifier') {
+              needsNamespace = true;
+            } else {
+              const localName = s.local?.name ?? s.local?.value;
+              if (localName === 'default') needsDefault = true;
+              else if (localName) namedExports.push(localName);
+            }
+          }
+          record(source, [], { needsDefault, needsNamespace, namedExports });
         },
 
         // Dynamic `import('pkg')` — resolves to a module namespace at runtime, so
-        // register it (no static bindings) and request the default so the
-        // namespace exposes `.default` when the package has one.
+        // register it (no static bindings) and request full namespace + default.
         CallExpression(pathNode) {
           const node = pathNode.node;
           if (node.callee?.type === 'Import' && node.arguments?.[0]?.type === 'StringLiteral') {
-            record(node.arguments[0].value, [], true);
+            record(node.arguments[0].value, [], { needsDefault: true, needsNamespace: true });
           }
         }
       });
@@ -1530,13 +1716,25 @@ export default class BundleGenerator {
   /**
    * Collects every bare (node_modules) import reachable from an entry file,
    * following relative helper imports transitively. Returns a map of
-   * packageName -> needsDefault (aggregated across all reachable sites).
+   * packageName -> { needsDefault, needsNamespace, namedExports: Set<string> }.
    * @param {string} entryPath absolute path to the component's entry .js
-   * @returns {Promise<Map<string, boolean>>}
+   * @returns {Promise<Map<string, { needsDefault: boolean, needsNamespace: boolean, namedExports: Set<string> }>>}
    */
   async collectReachableBareImports(entryPath) {
     const found = new Map();
     const visited = new Set();
+
+    const mergeUsage = (name, imp) => {
+      if (!found.has(name)) {
+        found.set(name, { needsDefault: false, needsNamespace: false, namedExports: new Set() });
+      }
+      const entry = found.get(name);
+      entry.needsDefault = entry.needsDefault || Boolean(imp.needsDefault);
+      entry.needsNamespace = entry.needsNamespace || Boolean(imp.needsNamespace);
+      for (const expName of imp.namedExports || []) {
+        entry.namedExports.add(expName);
+      }
+    };
 
     const walk = async (filePath) => {
       if (visited.has(filePath)) return;
@@ -1550,7 +1748,7 @@ export default class BundleGenerator {
       }
 
       for (const imp of this.analyzeBareImports(code)) {
-        found.set(imp.name, (found.get(imp.name) || false) || imp.needsDefault);
+        mergeUsage(imp.name, imp);
       }
       // Follow relative helper modules so packages imported only by a helper
       // are discovered too.
@@ -1565,32 +1763,43 @@ export default class BundleGenerator {
 
   /**
    * Resolves and bundles every bare import used across the app's components with
-   * esbuild, once per package, before bundle files are emitted. needsDefault is
-   * aggregated globally so a package default-imported anywhere is always built
-   * with its default export available. Bare imports inside relative helper
-   * modules are discovered transitively.
+   * esbuild, once per package, before bundle files are emitted. Usage
+   * (`needsDefault`, `needsNamespace`, `namedExports`) is aggregated globally
+   * so packages imported via named exports only can be tree-shaken safely.
    */
   async prepareExternalModules() {
     if (!this.isExternalDependenciesEnabled()) return;
 
-    const needsDefault = new Map();
+    const usageByPkg = new Map();
     for (const comp of this.analysisData.components || []) {
       const fileBaseName = comp.fileName || comp.name;
       const jsPath = path.join(comp.path, `${fileBaseName}.js`);
       if (!await fs.pathExists(jsPath)) continue;
       const reachable = await this.collectReachableBareImports(jsPath);
-      for (const [name, nd] of reachable) {
-        needsDefault.set(name, (needsDefault.get(name) || false) || nd);
+      for (const [name, usage] of reachable) {
+        if (!usageByPkg.has(name)) {
+          usageByPkg.set(name, { needsDefault: false, needsNamespace: false, namedExports: new Set() });
+        }
+        const agg = usageByPkg.get(name);
+        agg.needsDefault = agg.needsDefault || usage.needsDefault;
+        agg.needsNamespace = agg.needsNamespace || usage.needsNamespace;
+        for (const expName of usage.namedExports) {
+          agg.namedExports.add(expName);
+        }
       }
     }
 
-    if (needsDefault.size === 0) return;
+    if (usageByPkg.size === 0) return;
 
-    if (this.verbose) console.log(`Resolving ${needsDefault.size} external dependenc${needsDefault.size === 1 ? 'y' : 'ies'} from node_modules...`);
+    if (this.verbose) console.log(`Resolving ${usageByPkg.size} external dependenc${usageByPkg.size === 1 ? 'y' : 'ies'} from node_modules...`);
 
-    for (const [name, nd] of needsDefault) {
+    for (const [name, usage] of usageByPkg) {
       try {
-        const { expression, warnings } = await this.getExternalBundler().bundle(name, { needsDefault: nd });
+        const { expression, warnings } = await this.getExternalBundler().bundle(name, {
+          needsDefault: usage.needsDefault,
+          needsNamespace: usage.needsNamespace,
+          namedExports: Array.from(usage.namedExports)
+        });
         this.externalModulesByName.set(name, expression);
         warnings.forEach((w) => console.warn(`Warning: [external:${name}] ${w}`));
         if (this.verbose) console.log(`  ✔ ${name}`);
@@ -1786,10 +1995,16 @@ export default class BundleGenerator {
 
       if (await fs.pathExists(htmlPath)) {
         htmlContent = await fs.readFile(htmlPath, 'utf-8');
+        if (this.options.minify) {
+          htmlContent = minifyHtml(htmlContent);
+        }
       }
 
       if (await fs.pathExists(cssPath)) {
         cssContent = await fs.readFile(cssPath, 'utf-8');
+        if (this.options.minify) {
+          cssContent = await minifyCss(cssContent);
+        }
       }
 
       const cleanedJavaScript = this.cleanJavaScript(jsContent, comp.name, jsPath);
@@ -3155,13 +3370,24 @@ if (window.slice && window.slice.controller) {
       obfuscated: this.options.obfuscate
     };
 
-    components.forEach((comp) => {
+    for (const comp of components) {
       const componentKey = `Framework/Structural/${comp.name}`;
       const fileBaseName = comp.fileName || comp.name;
       const jsPath = path.join(comp.path, `${fileBaseName}.js`);
       const jsContent = fs.readFileSync(jsPath, 'utf-8');
       const dependencyContents = this.buildDependencyContentsSync(jsContent, comp.path);
       const cleanedJavaScript = this.cleanJavaScript(jsContent, comp.name, jsPath);
+
+      let html = fs.existsSync(path.join(comp.path, `${fileBaseName}.html`))
+        ? fs.readFileSync(path.join(comp.path, `${fileBaseName}.html`), 'utf-8')
+        : null;
+      let css = fs.existsSync(path.join(comp.path, `${fileBaseName}.css`))
+        ? fs.readFileSync(path.join(comp.path, `${fileBaseName}.css`), 'utf-8')
+        : null;
+      if (this.options.minify) {
+        if (html) html = minifyHtml(html);
+        if (css) css = await minifyCss(css);
+      }
 
       componentsData[componentKey] = {
         name: comp.name,
@@ -3173,15 +3399,11 @@ if (window.slice && window.slice.controller) {
         hasTopLevelAwait: cleanedJavaScript.hasTopLevelAwait,
         externalDependencies: dependencyContents,
         componentDependencies: Array.from(comp.dependencies),
-        html: fs.existsSync(path.join(comp.path, `${fileBaseName}.html`))
-          ? fs.readFileSync(path.join(comp.path, `${fileBaseName}.html`), 'utf-8')
-          : null,
-        css: fs.existsSync(path.join(comp.path, `${fileBaseName}.css`))
-          ? fs.readFileSync(path.join(comp.path, `${fileBaseName}.css`), 'utf-8')
-          : null,
+        html,
+        css,
         size: comp.size
       };
-    });
+    }
 
     const prelude = `const components = ${JSON.stringify(componentsMap)};`;
     const bundleContent = `${prelude}\n${this.formatBundleFile(componentsData, metadata)}`;
