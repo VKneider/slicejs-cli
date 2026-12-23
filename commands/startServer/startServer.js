@@ -2,6 +2,8 @@
 
 import fs from 'fs-extra';
 import path from 'path';
+import http from 'http';
+import { randomBytes } from 'crypto';
 import { spawn } from 'child_process';
 import { createServer } from 'net';
 import setupWatcher, { stopWatcher } from './watchServer.js';
@@ -65,9 +67,44 @@ async function checkDevelopmentStructure() {
 }
 
 /**
+ * Push a live-reload / CSS hot-swap event to the running local dev server.
+ * Silently ignores connection errors (e.g. mid-restart) so the watcher never crashes.
+ */
+function notifyDevServer(port, token, payload) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify(payload || {});
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: '/@slice-hmr/notify',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+          ...(token ? { 'x-slice-hmr-token': token } : {})
+        },
+        timeout: 1500
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      }
+    );
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
+/**
  * Starts the Node.js server with arguments and improved feedback
  */
-function startNodeServer(port, mode) {
+function startNodeServer(port, mode, { hmrEnabled = false, hmrToken = '' } = {}) {
   return new Promise((resolve, reject) => {
     const apiIndexPath = getApiPath(import.meta.url, 'index.js');
 
@@ -97,7 +134,9 @@ function startNodeServer(port, mode) {
     const serverEnv = {
       ...process.env,
       PORT: port,
-      NODE_ENV: mode === 'production' ? 'production' : (process.env.NODE_ENV || 'development')
+      NODE_ENV: mode === 'production' ? 'production' : (process.env.NODE_ENV || 'development'),
+      SLICE_DEV_HMR: mode === 'development' && hmrEnabled ? '1' : '0',
+      ...(mode === 'development' && hmrEnabled && hmrToken ? { SLICE_DEV_HMR_TOKEN: hmrToken } : {})
     };
 
     const serverProcess = spawn('node', args, {
@@ -279,31 +318,65 @@ export default async function startServer(options = {}) {
       }
       Print.info('Production mode: serving optimized files from /dist');
     } else {
-      Print.info('Development mode: serving files from /src (HMR enabled)');
+      Print.info(
+        watch
+          ? 'Development mode: serving files from /src (live reload & CSS hot-swap enabled)'
+          : 'Development mode: serving files from /src (live reload disabled)'
+      );
     }
 
     Print.newLine();
 
+    const hmrEnabled = mode === 'development' && Boolean(watch);
+    const hmrToken = hmrEnabled ? randomBytes(16).toString('hex') : '';
+    const projectRoot = getProjectRoot(import.meta.url);
+
     // Start the server with arguments
-    currentServerProcess = await startNodeServer(actualPort, mode);
+    currentServerProcess = await startNodeServer(actualPort, mode, { hmrEnabled, hmrToken });
 
     // Configure watch mode if enabled
     if (watch) {
       Print.newLine();
-      currentWatcher = setupWatcher(currentServerProcess, async (changedPath) => {
-        if (currentServerProcess) {
-             currentServerProcess.kill();
-        }
-        
-        // Short delay to ensure port is freed
-        await new Promise(r => setTimeout(r, 500));
-        
-        try {
-        Print.info('File changed. Restarting server...');
+      currentWatcher = setupWatcher(currentServerProcess, {
+        onRestart: async () => {
+          if (currentServerProcess) {
+            currentServerProcess.kill();
+          }
 
-          currentServerProcess = await startNodeServer(actualPort, mode);
-        } catch (e) {
-          Print.error(`Failed to restart server: ${e.message}`);
+          // Short delay to ensure port is freed
+          await new Promise(r => setTimeout(r, 500));
+
+          try {
+            Print.info('File changed. Restarting server...');
+            currentServerProcess = await startNodeServer(actualPort, mode, { hmrEnabled, hmrToken });
+          } catch (e) {
+            Print.error(`Failed to restart server: ${e.message}`);
+          }
+        },
+        onFrontendChange: async (event) => {
+          try {
+            if (event.syncRegistry) {
+              await syncComponentsRegistry(projectRoot);
+            }
+            if (event.action === 'css-update') {
+              Print.info(`CSS hot-swap: ${event.file}`);
+              await notifyDevServer(actualPort, hmrToken, {
+                type: 'css-update',
+                kind: event.kind,
+                name: event.name,
+                url: event.url,
+                file: event.file
+              });
+            } else if (event.action === 'reload') {
+              Print.info(`Reloading browser: ${event.file}`);
+              await notifyDevServer(actualPort, hmrToken, {
+                type: 'reload',
+                file: event.file
+              });
+            }
+          } catch (error) {
+            Print.warning(`Live reload notification failed: ${error.message}`);
+          }
         }
       });
     }

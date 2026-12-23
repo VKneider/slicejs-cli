@@ -2,11 +2,11 @@
 id: "0007"
 title: "Dev server live reload, CSS hot-swap and browser error overlay"
 repo: "slicejs-cli"
-status: proposed
+status: implemented
 area: cli
 priority: high
 created: 2026-12-22
-updated: 2026-12-22
+updated: 2026-12-23
 target: "TBD"
 owners: []
 related: []
@@ -104,3 +104,4 @@ Coordinate a lightweight dev-only channel between `slicejs-cli` (`watchServer.js
 ## Decision log
 
 - 2026-12-22 - Created as `proposed` after reviewing `startServer.js` / `watchServer.js`; user confirmed live reload should cover all file types (CSS hot-swap + JS/HTML/config reload + error overlay).
+- 2026-12-23 - Implemented full-project `api/` + `src/` watcher with `classifyDevChange()` and auto `components.js` resync in `slicejs-cli` (`watchServer.js`, `startServer.js`), paired with dev-only SSE `/@slice-hmr`, `/@slice-hmr-client.js`, localhost+token-guarded `/@slice-hmr/notify`, Shadow-DOM Error Overlay, and in-place CSS/theme hot-swap in `slice.js` (`devLiveReload.js`, `server.js`, `StylesManager.js`, `ThemeManager.js`). Strictly disabled/404 in production. Added `devLiveReload.test.js` and `tests/dev-live-reload.test.js`.
