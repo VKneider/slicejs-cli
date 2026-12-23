@@ -350,3 +350,91 @@ test('RoutePlanner preserves both "/" and "/home" routes without overwriting on 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('DependencyAnalyzer + Native ESM bundler splits routes.js nested children (incl. index path: "") into lazy per-route bundles for MultiRoute parentPath shells', async () => {
+  const { default: DependencyAnalyzer } = await import('../commands/utils/bundling/DependencyAnalyzer.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-children-multiroute-'));
+  const srcDir = path.join(root, 'src');
+  const compDir = path.join(srcDir, 'Components', 'AppComponents');
+  const visualDir = path.join(srcDir, 'Components', 'Visual');
+  const prevCwd = process.cwd();
+
+  try {
+    await fs.mkdir(path.join(compDir, 'AdminShell'), { recursive: true });
+    await fs.mkdir(path.join(compDir, 'AdminOverview'), { recursive: true });
+    await fs.mkdir(path.join(compDir, 'AdminUsers'), { recursive: true });
+    await fs.mkdir(path.join(visualDir, 'MultiRoute'), { recursive: true });
+
+    await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'children-fixture', version: '1.0.0', type: 'module' }));
+    await fs.writeFile(
+      path.join(srcDir, 'sliceConfig.json'),
+      JSON.stringify({
+        loading: { enabled: false },
+        paths: {
+          components: {
+            AppComponents: { path: '/Components/AppComponents', type: 'Visual' },
+            Visual: { path: '/Components/Visual', type: 'Visual' }
+          }
+        }
+      })
+    );
+    await fs.writeFile(
+      path.join(srcDir, 'Components', 'components.js'),
+      `const components = { AdminShell: 'AppComponents', AdminOverview: 'AppComponents', AdminUsers: 'AppComponents', MultiRoute: 'Visual' };\nexport default components;\n`
+    );
+    await fs.writeFile(
+      path.join(srcDir, 'routes.js'),
+      `export default [
+  {
+    path: '/admin',
+    component: 'AdminShell',
+    children: [
+      { path: '', component: 'AdminOverview', metadata: { title: 'Overview' } },
+      { path: '/users', component: 'AdminUsers', metadata: { title: 'Users' } }
+    ]
+  }
+];
+`
+    );
+    await fs.writeFile(
+      path.join(compDir, 'AdminShell', 'AdminShell.js'),
+      `export default class AdminShell { async init() { await slice.build('MultiRoute', { parentPath: '/admin' }); } }\n`
+    );
+    await fs.writeFile(path.join(compDir, 'AdminOverview', 'AdminOverview.js'), `export default class AdminOverview {}\n`);
+    await fs.writeFile(path.join(compDir, 'AdminUsers', 'AdminUsers.js'), `export default class AdminUsers {}\n`);
+    await fs.writeFile(path.join(visualDir, 'MultiRoute', 'MultiRoute.js'), `export default class MultiRoute {}\n`);
+
+    process.chdir(root);
+    const analyzer = new DependencyAnalyzer(import.meta.url, { silent: true });
+    const analysisData = await analyzer.analyze();
+
+    const adminShell = analysisData.components.find((c) => c.name === 'AdminShell');
+    assert.ok(adminShell, 'Expected AdminShell component');
+    assert.deepEqual(
+      adminShell.multiRouteTargets.map((t) => `${t.path}:${t.component}`),
+      ['/admin:AdminOverview', '/admin/users:AdminUsers']
+    );
+
+    const generator = new BundleGenerator(import.meta.url, analysisData, {
+      minify: true,
+      obfuscate: true,
+      hashFilenames: true,
+      output: 'dist',
+      silent: true
+    });
+    const result = await generator.generate();
+
+    assert.ok(result.config.routeBundles['/admin']?.length > 0, 'Expected /admin route bundle');
+    assert.ok(result.config.routeBundles['/admin/users']?.length > 0, 'Expected /admin/users route bundle');
+
+    const overviewBundle = result.config.bundles.routes[result.config.routeBundles['/admin'].at(-1)];
+    const usersBundle = result.config.bundles.routes[result.config.routeBundles['/admin/users'].at(-1)];
+    assert.ok(overviewBundle.components.includes('AdminOverview'));
+    assert.ok(!overviewBundle.components.includes('AdminUsers'), 'AdminUsers must stay lazy off /admin');
+    assert.ok(usersBundle.components.includes('AdminUsers'));
+    assert.ok(!usersBundle.components.includes('AdminOverview'), 'AdminOverview must stay lazy off /admin/users');
+  } finally {
+    process.chdir(prevCwd);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

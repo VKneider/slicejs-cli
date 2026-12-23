@@ -914,9 +914,9 @@ export default class DependencyAnalyzer {
         if (!objNode || objNode.type !== 'ObjectExpression') return;
         const pathVal = self.extractStringValue(readProp(objNode, 'path'));
         const compVal = self.extractStringValue(readProp(objNode, 'component'));
-        const fullPath = pathVal ? normalizeFullPath(basePath, pathVal) : basePath;
+        const fullPath = pathVal !== null ? normalizeFullPath(basePath, pathVal) : basePath;
 
-        if (pathVal && compVal) {
+        if (pathVal !== null && compVal) {
           const entry = {
             path: fullPath,
             component: compVal,
@@ -929,7 +929,19 @@ export default class DependencyAnalyzer {
             self.components.get(compVal).routes.add(fullPath);
           }
           if (parentComponent && self.components.has(parentComponent)) {
-            self.components.get(parentComponent).routes.add(fullPath);
+            const parentComp = self.components.get(parentComponent);
+            parentComp.routes.add(fullPath);
+            // Record nested `children` entries as pathed MultiRoute targets on the parent shell
+            // so `slice.build('MultiRoute', { parentPath })` bundles each child view lazily per route.
+            if (!Array.isArray(parentComp.multiRouteTargets)) {
+              parentComp.multiRouteTargets = [];
+            }
+            const alreadyRecorded = parentComp.multiRouteTargets.some(
+              (t) => t.path === fullPath && t.component === compVal
+            );
+            if (!alreadyRecorded) {
+              parentComp.multiRouteTargets.push({ path: fullPath, component: compVal });
+            }
           }
         }
 
@@ -1039,9 +1051,9 @@ export default class DependencyAnalyzer {
       const hasMultiRoute = Array.from(component.dependencies).includes('MultiRoute');
 
       if (hasMultiRoute) {
-        // Find all routes that point to this component
+        // Find all routes that point to this shell (either directly or via nested `children`)
         const relatedRoutes = Array.from(this.routes.values())
-          .filter(route => route.component === componentName);
+          .filter(route => route.component === componentName || route.parentComponent === componentName);
 
         if (relatedRoutes.length > 1) {
           // Group these routes together
