@@ -1,4 +1,9 @@
 // commands/utils/bundling/shared/identifiers.js
+import fs from 'fs-extra';
+import path from 'path';
+import crypto from 'crypto';
+
+export const RESOLVABLE_MODULE_EXTENSIONS = ['.js', '.json', '.mjs', '.cjs'];
 
 /**
  * Build timestamp honoring SOURCE_DATE_EPOCH for reproducible builds. When the
@@ -20,46 +25,44 @@ export function resolveBuildTimestamp() {
 }
 
 /**
- * Injective encoding: every character outside [A-Za-z0-9] (including '_')
- * is escaped to `_<hex>_`. This guarantees that two distinct component
- * names can never collapse to the same identifier (e.g. "my-btn" and
- * "my_btn" used to both yield "SliceComponent_my_btn", emitting duplicate
- * `const` declarations and producing invalid bundle JS). The leading
- * `SliceComponent_` prefix keeps the result a valid identifier even when
- * the name starts with a digit.
- * @param {string} name
+ * Inserts an 8-char content hash into a bundle filename for cache-busting
+ * (`slice-bundle.home.js` -> `slice-bundle.home.a1b2c3d4.js`).
+ * Only active under `--hash-filenames`.
+ * @param {string} baseFileName
+ * @param {string} code
+ * @param {object} [options={}]
  * @returns {string}
  */
-export function toSafeIdentifier(name) {
-  const encoded = String(name).replace(
-    /[^a-zA-Z0-9]/g,
-    (char) => `_${char.charCodeAt(0).toString(16)}_`
-  );
-  return `SliceComponent_${encoded}`;
+export function hashBundleFileName(baseFileName, code, options = {}) {
+  if (!options.hashFilenames) return baseFileName;
+  const hash = crypto.createHash('sha256').update(code).digest('hex').slice(0, 8);
+  return baseFileName.replace(/\.js$/, `.${hash}.js`);
 }
 
 /**
- * Reverses toSafeIdentifier() so an error can name the component as the
- * developer wrote it. The encoding is injective, so this is exact.
- * @param {string} factoryIdentifier
- * @returns {string}
+ * Checks whether an absolute URL import path resolves to a static asset under
+ * `<srcPath>/public/` (served directly at runtime, kept external in bundles).
+ * @param {string} srcPath
+ * @param {string} importPath
+ * @returns {boolean}
  */
-export function componentNameFromFactory(factoryIdentifier) {
-  const encoded = String(factoryIdentifier)
-    .replace(/^SLICE_CLASS_FACTORY_/, '')
-    .replace(/^SliceComponent_/, '');
-  return encoded.replace(/_([0-9a-f]+)_/g, (match, hex) => {
-    const codePoint = Number.parseInt(hex, 16);
-    return Number.isFinite(codePoint) ? String.fromCharCode(codePoint) : match;
-  });
-}
+export function isImportInPublicDir(srcPath, importPath) {
+  if (!srcPath || typeof importPath !== 'string' || !importPath.startsWith('/')) {
+    return false;
+  }
+  const cleanedPath = importPath.split(/[?#]/)[0].replace(/^\/+/, '');
+  if (!cleanedPath) return false;
 
-/**
- * @param {string} componentName
- * @returns {string}
- */
-export function classFactoryName(componentName) {
-  return `SLICE_CLASS_FACTORY_${toSafeIdentifier(componentName)}`;
+  const publicDir = path.resolve(srcPath, 'public');
+  const candidate = path.resolve(publicDir, cleanedPath);
+  if (candidate !== publicDir && !candidate.startsWith(`${publicDir}${path.sep}`)) {
+    return false;
+  }
+  try {
+    return fs.existsSync(candidate) && fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -74,19 +77,6 @@ export function routeToFileName(routePath) {
     .replace(/\//g, '-')
     .replace(/[^a-zA-Z0-9-]/g, '')
     .toLowerCase();
-}
-
-/**
- * @param {string} code
- * @param {number} [spaces=2]
- * @returns {string}
- */
-export function indentCodeBlock(code, spaces = 2) {
-  const indentation = ' '.repeat(spaces);
-  return String(code)
-    .split('\n')
-    .map((line) => `${indentation}${line}`)
-    .join('\n');
 }
 
 /**
@@ -177,34 +167,4 @@ export function mergeBundleDependencies(...dependencyLists) {
     .filter((dep) => dep !== 'critical')
     .sort((a, b) => a.localeCompare(b));
   return ['critical', ...rest];
-}
-
-/**
- * @param {string} moduleName
- * @returns {string|null}
- */
-export function getDependencyDefaultFallbackKey(moduleName) {
-  const baseName = moduleName?.split('/').pop()?.replace(/\.[^.]+$/, '');
-  return baseName ? `${baseName}Data` : null;
-}
-
-/**
- * RHS member access on a resolved dependency object: `.name` or `["weird-name"]`.
- * @param {string} name
- * @returns {string}
- */
-export function describeMemberAccess(name) {
-  return /^[A-Za-z_$][\w$]*$/.test(name) ? `.${name}` : `[${JSON.stringify(name)}]`;
-}
-
-/**
- * LHS export target on an exports object: `exp.name` or `exp["weird-name"]`.
- * @param {string} exportVar
- * @param {string} name
- * @returns {string}
- */
-export function describeExportTarget(exportVar, name) {
-  return /^[A-Za-z_$][\w$]*$/.test(name)
-    ? `${exportVar}.${name}`
-    : `${exportVar}[${JSON.stringify(name)}]`;
 }

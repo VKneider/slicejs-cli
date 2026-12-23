@@ -17,17 +17,15 @@ import {
   minifyCss,
   minifyHtml
 } from '../ExternalModuleBundler.js';
-import { hashBundleFileName } from './ArtifactWriter.js';
 import {
   dedupeComponentsByName,
+  hashBundleFileName,
+  isImportInPublicDir,
+  RESOLVABLE_MODULE_EXTENSIONS,
   resolveBuildTimestamp,
   routeToFileName,
   sortComponentsByName
 } from '../shared/identifiers.js';
-import {
-  isImportInPublicDir,
-  RESOLVABLE_MODULE_EXTENSIONS
-} from '../transform/ImportRewriter.js';
 
 const RUNTIME_EXTERNAL_PATTERNS = [
   /^\/Slice\//i,
@@ -350,7 +348,7 @@ export async function compileNativeEsmBundles(ctx) {
     format: 'esm',
     splitting: true,
     platform: 'browser',
-    target: ['es2020'],
+    target: ['es2022'],
     minifyWhitespace: Boolean(ctx.options.minify),
     minifySyntax: Boolean(ctx.options.minify),
     minifyIdentifiers: Boolean(ctx.options.minify || ctx.options.obfuscate),

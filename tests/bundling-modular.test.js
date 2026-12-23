@@ -3,40 +3,18 @@ import assert from 'node:assert/strict';
 
 import BundleGenerator from '../commands/utils/bundling/BundleGenerator.js';
 import {
-  classFactoryName,
-  componentNameFromFactory,
-  describeExportTarget,
-  describeMemberAccess,
   getBundlePaths,
+  hashBundleFileName,
   mergeBundleDependencies,
-  setBundlePaths,
-  toSafeIdentifier
+  setBundlePaths
 } from '../commands/utils/bundling/shared/identifiers.js';
 import {
-  assertNoDependencyCycles,
-  findDependencyCycle,
   getRouteComponentsForPath,
-  matchRoutePath,
-  sortDependencyModulesTopologically
+  matchRoutePath
 } from '../commands/utils/bundling/shared/graphUtils.js';
 import {
   splitOversizedSharedCore
 } from '../commands/utils/bundling/planner/BudgetRebalancer.js';
-import {
-  analyzeBareImports,
-  classifyImport,
-  validateHoistedImportCollisions
-} from '../commands/utils/bundling/transform/ImportRewriter.js';
-import {
-  stripModuleExports,
-  transformDependencyContent,
-  transformJsonModule
-} from '../commands/utils/bundling/transform/ExportRewriter.js';
-import {
-  cleanJavaScript,
-  hasModuleTopLevelAwait,
-  resolveDefaultExportBinding
-} from '../commands/utils/bundling/transform/ComponentCleaner.js';
 import {
   collectBundleReferentialIssues,
   generateBundleConfig
@@ -54,13 +32,13 @@ function makeComp(name, codeSize, extra = {}) {
 }
 
 describe('bundling/shared/identifiers', () => {
-  test('toSafeIdentifier is injective and round-trips through componentNameFromFactory', () => {
-    const a = toSafeIdentifier('my-btn');
-    const b = toSafeIdentifier('my_btn');
-    assert.notEqual(a, b);
-    assert.equal(componentNameFromFactory(classFactoryName('my-btn')), 'my-btn');
-    assert.equal(componentNameFromFactory(classFactoryName('my_btn')), 'my_btn');
-    assert.equal(componentNameFromFactory(classFactoryName('2dChart')), '2dChart');
+  test('hashBundleFileName injects 8-hex content hash only when hashFilenames is enabled', () => {
+    const hashed = hashBundleFileName('slice-bundle.home.js', 'export const x = 1;', { hashFilenames: true });
+    assert.match(hashed, /^slice-bundle\.home\.[0-9a-f]{8}\.js$/);
+    assert.equal(
+      hashBundleFileName('slice-bundle.home.js', 'export const x = 1;', { hashFilenames: false }),
+      'slice-bundle.home.js'
+    );
   });
 
   test('mergeBundleDependencies puts critical first and deduplicates deterministically', () => {
@@ -84,13 +62,6 @@ describe('bundling/shared/identifiers', () => {
     setBundlePaths(bundle, []);
     assert.equal('path' in bundle, false);
     assert.equal('paths' in bundle, false);
-  });
-
-  test('describeMemberAccess and describeExportTarget quote non-identifier keys', () => {
-    assert.equal(describeMemberAccess('foo'), '.foo');
-    assert.equal(describeMemberAccess('foo-bar'), '["foo-bar"]');
-    assert.equal(describeExportTarget('__exp', 'foo'), '__exp.foo');
-    assert.equal(describeExportTarget('__exp', 'foo-bar'), '__exp["foo-bar"]');
   });
 });
 
@@ -118,27 +89,6 @@ describe('bundling/shared/graphUtils', () => {
 
     const names = getRouteComponentsForPath(components, 'AppShell', '/dash').map((c) => c.name);
     assert.deepEqual(names.sort(), ['AppShell', 'DashView', 'Sidebar']);
-  });
-
-  test('findDependencyCycle, assertNoDependencyCycles, and sortDependencyModulesTopologically', () => {
-    const dag = [
-      { name: 'app.js', moduleImports: [{ depName: 'utils.js' }] },
-      { name: 'utils.js', moduleImports: [{ depName: 'const.js' }] },
-      { name: 'const.js', moduleImports: [] }
-    ];
-    assert.equal(findDependencyCycle(dag), null);
-    assert.doesNotThrow(() => assertNoDependencyCycles(dag));
-    assert.deepEqual(
-      sortDependencyModulesTopologically(dag).map((m) => m.name),
-      ['const.js', 'utils.js', 'app.js']
-    );
-
-    const cyclic = [
-      { name: 'a.js', moduleImports: [{ depName: 'b.js' }] },
-      { name: 'b.js', moduleImports: [{ depName: 'a.js' }] }
-    ];
-    assert.deepEqual(findDependencyCycle(cyclic), ['a.js', 'b.js', 'a.js']);
-    assert.throws(() => assertNoDependencyCycles(cyclic), /Circular import/);
   });
 });
 
@@ -189,19 +139,16 @@ describe('bundling/planner/BudgetRebalancer — splitOversizedSharedCore', () =>
     assert.deepEqual(bundles['shared-core--p1'].components.map((c) => c.name), ['CompA', 'CompB']);
     assert.deepEqual(bundles['shared-core--p2'].components.map((c) => c.name), ['CompC', 'CompD']);
 
-    // Referrers rewritten; non-referrer untouched
     assert.deepEqual(bundles['home'].dependencies, ['critical', 'shared-core--p1', 'shared-core--p2']);
     assert.deepEqual(bundles['about'].dependencies, ['critical', 'shared-core--p1', 'shared-core--p2']);
     assert.deepEqual(bundles['isolated'].dependencies, ['critical']);
 
-    // Manifest & referential integrity stay clean (0 dangling, 0 orphans)
     const manifest = generateBundleConfig({
       analysisData: { metrics: {} },
-      format: 'v2',
+      format: 'esm',
       loadingPolicy: 'disabled',
       config: { strategy: 'per-route' },
       options: { minify: false, obfuscate: false },
-      vendorShared: { bundle: null, sharedDependencySet: new Set(), bundleKeysUsingSharedDependencies: new Set(), criticalUsesShared: false },
       bundles: {
         critical: { file: 'slice-bundle.critical.js', size: 0, components: [] },
         routes: bundles
@@ -211,7 +158,6 @@ describe('bundling/planner/BudgetRebalancer — splitOversizedSharedCore', () =>
     const issues = collectBundleReferentialIssues(manifest);
     assert.deepEqual(issues.dangling, []);
     assert.deepEqual(issues.orphans, []);
-    // When critical has 0 components, no phantom critical file or dependency is emitted
     assert.equal(manifest.bundles.critical.file, null);
     assert.deepEqual(manifest.routeBundles['/'], ['shared-core--p1', 'shared-core--p2', 'home']);
     assert.deepEqual(manifest.routeBundles['/isolated'], ['isolated']);
@@ -273,81 +219,5 @@ describe('bundling/planner/BudgetRebalancer — splitOversizedSharedCore', () =>
     const issues = gen.collectBundleReferentialIssues(config);
     assert.deepEqual(issues.dangling, []);
     assert.deepEqual(issues.orphans, []);
-  });
-});
-
-describe('bundling/transform — ImportRewriter, ExportRewriter, ComponentCleaner', () => {
-  test('classifyImport handles relative, bare, and missing absolute specifiers', () => {
-    assert.deepEqual(classifyImport('/nonexistent-src', './helper.js'), { keep: false, warning: null });
-    assert.deepEqual(classifyImport('/nonexistent-src', 'lucide'), { keep: false, warning: null, external: true });
-    const missingAbs = classifyImport('/nonexistent-src', '/not-in-public.js');
-    assert.equal(missingAbs.keep, false);
-    assert.match(missingAbs.warning, /not found under public/);
-  });
-
-  test('validateHoistedImportCollisions detects reserved and duplicate local bindings', () => {
-    assert.throws(
-      () => validateHoistedImportCollisions(['import SLICE_BUNDLE_META from "/a.js";'], new Set(['SLICE_BUNDLE_META'])),
-      /reserved identifier collision/
-    );
-    assert.throws(
-      () => validateHoistedImportCollisions(['import foo from "/a.js";', 'import foo from "/b.js";']),
-      /binding collision/
-    );
-  });
-
-  test('analyzeBareImports tracks default, named, namespace, and dynamic usage', () => {
-    const code = `
-      import { A, B as bLocal } from 'pkg-named';
-      import Def from 'pkg-def';
-      import * as Ns from 'pkg-ns';
-      const dyn = () => import('pkg-dyn');
-    `;
-    const byName = new Map(analyzeBareImports(code).map((e) => [e.name, e]));
-    assert.equal(byName.get('pkg-named').needsNamespace, false);
-    assert.deepEqual([...byName.get('pkg-named').namedExports].sort(), ['A', 'B']);
-    assert.equal(byName.get('pkg-def').needsDefault, true);
-    assert.equal(byName.get('pkg-ns').needsNamespace, true);
-    assert.equal(byName.get('pkg-dyn').needsNamespace, true);
-  });
-
-  test('stripModuleExports, transformJsonModule, and transformDependencyContent rewrite exports cleanly', () => {
-    const stripped = stripModuleExports('export const X = 1;\nconst Y = 2;\nexport function f() { return X + Y; }\nexport { Y };');
-    assert.equal(stripped.includes('export '), false);
-    assert.match(stripped, /const X = 1;/);
-    assert.match(stripped, /function f\(\)/);
-
-    const jsonOut = transformJsonModule('{"a": 1, "b": "hi"}', '__exp');
-    assert.match(jsonOut, /__exp\.default = __sliceJson;/);
-
-    const depOut = transformDependencyContent('export const answer = 42;\nexport default () => answer;', '__exp', 'utils/math.js');
-    assert.match(depOut, /__exp\.answer = answer;/);
-    assert.match(depOut, /__exp\.default =/);
-  });
-
-  test('ComponentCleaner resolves default exports, detects TLA, and cleans component JS', () => {
-    assert.deepEqual(
-      resolveDefaultExportBinding('export default class MyCard extends HTMLElement {}', 'my-card', 'MyCard.js'),
-      { name: 'MyCard', anonymous: false }
-    );
-    const anon = resolveDefaultExportBinding('export default class {}', 'my-card', 'MyCard.js');
-    assert.equal(anon.anonymous, true);
-    assert.throws(
-      () => resolveDefaultExportBinding('const x = 1;', 'Broken', 'Broken.js'),
-      /has no default export/
-    );
-
-    assert.equal(hasModuleTopLevelAwait('const x = await fetch("/a");'), true);
-    assert.equal(hasModuleTopLevelAwait('async function f() { await fetch("/a"); }'), false);
-
-    const cleaned = cleanJavaScript(
-      `import { x } from './helper.js';\nexport const FLAG = true;\nexport default class Demo {}\ncustomElements.define('slice-demo', Demo);`,
-      'Demo',
-      { sourceContext: 'Demo.js', srcPath: '/nonexistent-src' }
-    );
-    assert.equal(cleaned.hasTopLevelAwait, false);
-    assert.match(cleaned.code, /if \(!customElements\.get\('slice-demo'\)\)/);
-    assert.match(cleaned.code, /window\["Demo"\] = Demo;/);
-    assert.match(cleaned.code, /return Demo;/);
   });
 });

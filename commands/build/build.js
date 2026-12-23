@@ -210,7 +210,6 @@ export default async function build(options = {}) {
       // immutable CDN/browser caching; pass `--no-hash-filenames` to opt out.
       hashFilenames: options.hashFilenames !== false,
       includeDevtools: Boolean(options.includeDevtools),
-      bundler: options.legacyBundler ? 'v2' : 'esm',
       silent
     });
   } catch (error) {

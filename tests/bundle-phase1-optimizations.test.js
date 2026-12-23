@@ -162,27 +162,6 @@ describe('Phase 1: ExternalModuleBundler selective tree-shaking', () => {
       await fs.remove(tmp);
     }
   });
-
-  test('analyzeBareImports tracks namedExports and needsNamespace accurately', () => {
-    const gen = new BundleGenerator(import.meta.url, null, {});
-    gen.sliceConfig = {};
-    const code = `
-      import { Check, Trash2 as Del } from 'lucide';
-      import * as THREE from 'three';
-      import 'side-effect-pkg';
-      import dayjs from 'dayjs';
-    `;
-    const byName = Object.fromEntries(gen.analyzeBareImports(code).map((r) => [r.name, r]));
-
-    assert.equal(byName.lucide.needsNamespace, false);
-    assert.equal(byName.lucide.needsDefault, false);
-    assert.deepEqual([...byName.lucide.namedExports].sort(), ['Check', 'Trash2']);
-
-    assert.equal(byName.three.needsNamespace, true);
-    assert.equal(byName['side-effect-pkg'].needsNamespace, true);
-    assert.equal(byName.dayjs.needsNamespace, false);
-    assert.equal(byName.dayjs.needsDefault, true);
-  });
 });
 
 describe('Phase 1: Embedded CSS and HTML minification', () => {

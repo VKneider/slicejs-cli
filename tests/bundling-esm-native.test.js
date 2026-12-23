@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import BundleGenerator from '../commands/utils/bundling/BundleGenerator.js';
+import { compileNativeEsmBundles } from '../commands/utils/bundling/emit/EsmBundleCompiler.js';
 import { buildBundleAnalysisReport } from '../commands/utils/bundling/emit/BundleReport.js';
+import ExternalModuleBundler from '../commands/utils/bundling/ExternalModuleBundler.js';
+import { linkNodeModules } from './helpers/linkNodeModules.js';
+
+const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 async function createEsmFixtureProject() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-esm-native-test-'));
@@ -168,7 +173,7 @@ test('Native ESM bundler tree-shakes unused exports, splits shared chunks via es
 
     const result = await generator.generate();
     assert.equal(result.config.format, 'esm');
-    assert.equal(result.config.bundles.vendorShared, null);
+    assert.equal(result.config.bundles.vendorShared, undefined);
 
     // 1. Split ESM chunks should isolate heavy-chart-lib away from HomePage
     const chunks = result.config.bundles.chunks || {};
@@ -289,7 +294,7 @@ test('Native ESM bundler emits distinct entry files for budget-split route parts
       }
     };
 
-    const files = await generator.generateBundleFiles();
+    const files = await compileNativeEsmBundles(generator);
     const p1 = generator.bundles.routes['about--p1'];
     const p2 = generator.bundles.routes['about--p2'];
 
@@ -334,7 +339,7 @@ test('RoutePlanner preserves both "/" and "/home" routes without overwriting on 
     await fs.mkdir(generator.bundlesPath, { recursive: true });
     generator.identifyCriticalComponents();
     generator.assignPerRouteBundles(new Set());
-    await generator.generateBundleFiles();
+    await compileNativeEsmBundles(generator);
     const config = generator.generateBundleConfig(null);
 
     assert.ok(config.routeBundles['/']?.length > 0, 'Expected routeBundles["/"] to be present');
@@ -435,6 +440,152 @@ test('DependencyAnalyzer + Native ESM bundler splits routes.js nested children (
     assert.ok(!usersBundle.components.includes('AdminOverview'), 'AdminOverview must stay lazy off /admin/users');
   } finally {
     process.chdir(prevCwd);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('FrameworkEmitter compiles Structural managers via esbuild ESM, inlines /Components/components.js, and sets SLICE_FRAMEWORK_CLASSES', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-fw-esm-test-'));
+  const srcDir = path.join(root, 'src');
+  const distDir = path.join(root, 'dist');
+  const fwDir = path.join(root, 'fw', 'Structural');
+
+  try {
+    await fs.mkdir(path.join(srcDir, 'Components'), { recursive: true });
+    await fs.mkdir(path.join(fwDir, 'Controller'), { recursive: true });
+    await fs.mkdir(path.join(fwDir, 'Logger'), { recursive: true });
+
+    await fs.writeFile(
+      path.join(srcDir, 'Components', 'components.js'),
+      `const components = { HomePage: 'AppComponents', Navbar: 'Visual' };\nexport default components;\n`
+    );
+    await fs.writeFile(
+      path.join(fwDir, 'Controller', 'helper.js'),
+      `export const HELPER_TAG = 'fw-helper-ok';\n`
+    );
+    await fs.writeFile(
+      path.join(fwDir, 'Controller', 'Controller.js'),
+      `import components from '/Components/components.js';
+import { HELPER_TAG } from './helper.js';
+export default class Controller {
+  constructor() {
+    this.componentCategories = new Map(Object.entries(components));
+    this.helperTag = HELPER_TAG;
+  }
+}
+`
+    );
+    await fs.writeFile(
+      path.join(fwDir, 'Logger', 'Logger.js'),
+      `export default class Logger { info(m) { return 'log:' + m; } }\n`
+    );
+
+    const generator = new BundleGenerator(import.meta.url, {
+      components: [
+        { name: 'Controller', fileName: 'Controller', category: 'Structural', categoryType: 'Structural', isFramework: true, path: path.join(fwDir, 'Controller'), dependencies: new Set(), routes: new Set(), size: 200 },
+        { name: 'Logger', fileName: 'Logger', category: 'Structural', categoryType: 'Structural', isFramework: true, path: path.join(fwDir, 'Logger'), dependencies: new Set(), routes: new Set(), size: 100 }
+      ],
+      routes: [],
+      metrics: { totalComponents: 2, totalRoutes: 0, sharedPercentage: 0, totalSize: 300 }
+    }, {
+      minify: true,
+      obfuscate: true,
+      hashFilenames: true,
+      sourcemap: true,
+      output: 'dist',
+      silent: true
+    });
+    generator.srcPath = srcDir;
+    generator.distPath = distDir;
+    generator.bundlesPath = path.join(distDir, 'bundles');
+    generator.componentsPath = path.join(srcDir, 'Components');
+
+    const result = await generator.generate();
+    const fwMeta = result.config.bundles.framework;
+    assert.match(fwMeta.file, /^slice-bundle\.framework\.[0-9a-f]{8}\.js$/);
+    assert.ok(fwMeta.size > 0);
+    assert.match(fwMeta.integrity, /^sha256:[0-9a-f]{64}$/);
+
+    const fwPath = path.join(generator.bundlesPath, fwMeta.file);
+    const fwCode = await fs.readFile(fwPath, 'utf8');
+    assert.equal(fwCode.includes('SLICE_CLASS_FACTORY'), false, 'must not contain legacy V2 class factories');
+    assert.equal(fwCode.includes('new Function'), false, 'must be strict CSP compatible');
+    assert.ok(await fs.stat(`${fwPath}.map`), 'sourcemap must be emitted alongside hashed framework bundle');
+
+    // Import and execute the real esbuild-emitted framework bundle in Node ESM
+    const prevWindow = globalThis.window;
+    globalThis.window = {};
+    try {
+      const mod = await import(`${pathToFileURL(fwPath).href}?t=${process.hrtime.bigint()}`);
+      assert.equal(mod.SLICE_BUNDLE_META.format, 'esm');
+      assert.equal(mod.SLICE_BUNDLE_META.type, 'framework');
+      assert.equal(typeof mod.SLICE_FRAMEWORK_CLASSES.Controller, 'function');
+      assert.equal(typeof mod.SLICE_FRAMEWORK_CLASSES.Logger, 'function');
+      assert.equal(globalThis.window.SLICE_FRAMEWORK_CLASSES, mod.SLICE_FRAMEWORK_CLASSES);
+
+      const ctrl = new mod.SLICE_FRAMEWORK_CLASSES.Controller();
+      assert.equal(ctrl.componentCategories.get('HomePage'), 'AppComponents');
+      assert.equal(ctrl.componentCategories.get('Navbar'), 'Visual');
+      assert.equal(ctrl.helperTag, 'fw-helper-ok');
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Native ESM bundler fails fast on syntax/unresolved imports, enforces strictExternal by default, and bundles real chalk from node_modules', async () => {
+  // 1. ExternalModuleBundler.isBareSpecifier contract (used by slice doctor)
+  assert.equal(ExternalModuleBundler.isBareSpecifier('dayjs'), true);
+  assert.equal(ExternalModuleBundler.isBareSpecifier('@scope/pkg'), true);
+  assert.equal(ExternalModuleBundler.isBareSpecifier('./local.js'), false);
+  assert.equal(ExternalModuleBundler.isBareSpecifier('/public/x.js'), false);
+  assert.equal(ExternalModuleBundler.isBareSpecifier('https://cdn/x.js'), false);
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-esm-diag-'));
+  const srcDir = path.join(root, 'src');
+  const distDir = path.join(root, 'dist');
+  const compDir = path.join(srcDir, 'Components', 'AppComponents', 'Widget');
+
+  try {
+    await linkNodeModules(CLI_ROOT, root, ['chalk']);
+    await fs.mkdir(compDir, { recursive: true });
+    await fs.writeFile(path.join(srcDir, 'Components', 'components.js'), `const components = { Widget: 'AppComponents' };\nexport default components;\n`);
+
+    const makeGen = (opts = {}) => {
+      const gen = new BundleGenerator(import.meta.url, {
+        components: [{ name: 'Widget', fileName: 'Widget', category: 'AppComponents', categoryType: 'Visual', path: compDir, dependencies: new Set(), routes: new Set(['/w']), size: 200 }],
+        routes: [{ path: '/w', component: 'Widget' }],
+        metrics: { totalComponents: 1, totalRoutes: 1, sharedPercentage: 0, totalSize: 200 }
+      }, { output: 'dist', silent: true, ...opts });
+      gen.srcPath = srcDir;
+      gen.distPath = distDir;
+      gen.bundlesPath = path.join(distDir, 'bundles');
+      gen.componentsPath = path.join(srcDir, 'Components');
+      return gen;
+    };
+
+    // 2. Unresolved relative import fails the build
+    await fs.writeFile(path.join(compDir, 'Widget.js'), `import { x } from './does-not-exist.js';\nexport default class Widget { run() { return x; } }\n`);
+    await assert.rejects(() => makeGen().generate(), /does-not-exist\.js/);
+
+    // 3. Unresolved bare package fails by default, succeeds with strictExternal: false
+    await fs.writeFile(path.join(compDir, 'Widget.js'), `import x from 'missing-pkg-xyz-999';\nexport default class Widget { run() { return x; } }\n`);
+    await assert.rejects(() => makeGen({ strictExternal: true }).generate(), /missing-pkg-xyz-999/);
+    const relaxed = await makeGen({ strictExternal: false }).generate();
+    assert.ok(relaxed.config.bundles.routes.w?.file);
+
+    // 4. Real npm package (`chalk`) bundles cleanly and runs
+    await fs.writeFile(path.join(compDir, 'Widget.js'), `import chalk from 'chalk';\nexport default class Widget { static run() { return typeof chalk; } }\n`);
+    const okResult = await makeGen({ minify: true }).generate();
+    const widgetFile = path.join(distDir, 'bundles', okResult.config.bundles.routes.w.file);
+    const mod = await import(`${pathToFileURL(widgetFile).href}?t=${process.hrtime.bigint()}`);
+    const ctrl = { classes: new Map(), componentCategories: new Map(), templates: new Map(), requestedStyles: new Set() };
+    await mod.registerAll(ctrl, { registerComponentStyles() {} });
+    assert.equal(ctrl.classes.get('Widget').run(), 'function');
+  } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 });

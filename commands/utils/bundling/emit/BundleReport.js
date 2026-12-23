@@ -100,14 +100,11 @@ export function buildBundleAnalysisReport(config, bundlesDir, options = {}) {
   if (config?.bundles?.framework?.file && (config.bundles.framework.components?.length || 0) > 0) {
     inspectFile('framework', config.bundles.framework.file, 'framework');
   }
-  if (config?.bundles?.vendorShared?.file) {
-    inspectFile('vendor-shared', config.bundles.vendorShared.file, 'vendor-shared');
-  }
   if (config?.bundles?.critical?.file && (config.bundles.critical.components?.length || 0) > 0) {
     inspectFile('critical', config.bundles.critical.file, 'critical');
   }
   for (const [key, entry] of Object.entries(config?.bundles?.routes || {})) {
-    inspectFile(key, entry.file, key.startsWith('vendor-') ? 'vendor-isolated' : key.startsWith('shared-') ? 'shared' : 'route');
+    inspectFile(key, entry.file, key.startsWith('shared-') ? 'shared' : 'route');
   }
   for (const [chunkKey, chunkEntry] of Object.entries(config?.bundles?.chunks || {})) {
     inspectFile(`chunk:${chunkKey}`, chunkEntry.file || chunkKey, 'esm-chunk');
@@ -178,16 +175,6 @@ export function buildBundleAnalysisReport(config, bundlesDir, options = {}) {
         name,
         rawBytes,
         gzipBytes: Math.round(rawBytes * 0.32)
-      });
-    }
-    externalPackages.sort((a, b) => b.rawBytes - a.rawBytes || a.name.localeCompare(b.name));
-  } else if (options.externalModulesByName instanceof Map) {
-    for (const [name, expression] of options.externalModulesByName.entries()) {
-      const buf = Buffer.from(String(expression || ''), 'utf-8');
-      externalPackages.push({
-        name,
-        rawBytes: buf.length,
-        gzipBytes: zlib.gzipSync(buf).length
       });
     }
     externalPackages.sort((a, b) => b.rawBytes - a.rawBytes || a.name.localeCompare(b.name));

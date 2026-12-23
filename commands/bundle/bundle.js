@@ -92,7 +92,6 @@ export default async function bundle(options = {}) {
       strictExternal: options.strictExternal !== false,
       sourcemap: !!options.sourcemap,
       hashFilenames: !!options.hashFilenames,
-      bundler: options.bundler === 'v2' ? 'v2' : 'esm',
       verbose: !!options.verbose && !silent,
       silent
     });
@@ -104,7 +103,6 @@ export default async function bundle(options = {}) {
     // Phase 4: Summary
     const bundleReport = (options.verbose || asJson)
       ? buildBundleAnalysisReport(result.config, generator.bundlesPath, {
-          externalModulesByName: generator.externalModulesByName,
           esmExternalPackages: generator.esmExternalPackages,
           esmAssetSizes: generator.esmAssetSizes
         })

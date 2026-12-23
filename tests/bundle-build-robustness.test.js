@@ -1,25 +1,15 @@
-// End-to-end robustness sweep: for a range of project shapes, every bundle the
-// generator emits must parse, evaluate, and register its components.
-//
-// The existing bundling tests check transformDependencyContent's semantics and
-// the rebalancer's bookkeeping, but none of them ever *loads* an emitted bundle.
-// Both bundler bugs found so far only showed up at load time — invalid syntax
-// inside a class factory, and a vendor-shared module bound to a key nothing
-// registered — so that is the gap this closes.
+// End-to-end robustness sweep: for a wide range of project shapes, every native
+// ESM bundle emitted by esbuild must parse, import cleanly in Node ESM, and
+// register its components without error.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs-extra';
 import path from 'node:path';
 import os from 'node:os';
 import { parse } from '@babel/parser';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import BundleGenerator from '../commands/utils/bundling/BundleGenerator.js';
-import ExternalModuleBundler from '../commands/utils/bundling/ExternalModuleBundler.js';
-import { linkNodeModules } from './helpers/linkNodeModules.js';
 
-const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-/** Minimal browser surface the emitted bundles touch while evaluating. */
 function installDomStubs() {
   globalThis.window = globalThis;
   globalThis.HTMLElement = globalThis.HTMLElement || class HTMLElement {};
@@ -38,35 +28,8 @@ function installDomStubs() {
   };
 }
 
-/**
- * Runs `fn` with the generator's progress output muted.
- *
- * BundleGenerator logs a line per bundle, and these tests generate dozens. That
- * volume corrupts the node:test IPC channel between the runner and this file
- * ("Unable to deserialize cloned data"), so the noise has to stay out of stdout.
- */
-async function muted(fn) {
-  const real = { log: console.log, warn: console.warn, error: console.error };
-  console.log = () => {};
-  console.warn = () => {};
-  console.error = () => {};
-  try {
-    return await fn();
-  } finally {
-    Object.assign(console, real);
-  }
-}
-
-/**
- * Builds a temp project and generates its bundles.
- * @param {object} spec
- * @param {Array<{name: string, source?: string, routes?: string[]}>} spec.components
- * @param {Record<string, string>} [spec.helpers] shared/<name> -> source
- * @param {number} [spec.size] declared component size, drives bundling strategy
- */
 async function generateProject({ components, helpers = {}, size = 3000 }) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-robust-'));
-  await linkNodeModules(CLI_ROOT, tmp);
 
   if (Object.keys(helpers).length > 0) {
     const sharedDir = path.join(tmp, 'src', 'Components', 'Visual', 'shared');
@@ -83,9 +46,7 @@ async function generateProject({ components, helpers = {}, size = 3000 }) {
     await fs.ensureDir(dir);
     await fs.writeFile(
       path.join(dir, `${comp.name}.js`),
-      // The class name must match the component name: cleanJavaScript emits
-      // `window.<componentName> = <componentName>` and `return <componentName>`.
-      comp.source ?? `export default class ${comp.name} { r() { return 1; } }`
+      comp.source ?? `export default class ${comp.name.replace(/[^a-zA-Z0-9_$]/g, '_')} { r() { return 1; } }`
     );
     const compRoutes = comp.routes ?? [`/${comp.name.toLowerCase()}`];
     analysisComponents.push({
@@ -109,30 +70,24 @@ async function generateProject({ components, helpers = {}, size = 3000 }) {
       sharedPercentage: 0,
       totalSize: analysisComponents.length * size
     }
-  }, { output: 'src', bundler: 'v2' });
-  gen.sliceConfig = { externalDependencies: { enabled: true } };
+  }, { output: 'src', silent: true });
+  gen.sliceConfig = {};
   gen.srcPath = path.join(tmp, 'src');
   gen.bundlesPath = path.join(tmp, 'src', 'bundles');
   gen.distPath = path.join(tmp, 'dist');
-  gen.externalBundler = new ExternalModuleBundler({ resolveDir: tmp });
+  gen.componentsPath = path.join(tmp, 'src', 'Components');
 
-  const result = await muted(() => gen.generate());
+  const result = await gen.generate();
   return { tmp, gen, result, bundlesDir: gen.bundlesPath };
 }
 
-/**
- * Parses and evaluates every emitted bundle, in the order the runtime would:
- * vendor-shared first (publishing its exports the way
- * Controller.registerVendorSharedDependencies does), then the rest.
- * @returns {Promise<{files: string[], registered: string[]}>}
- */
 async function loadAllBundles(bundlesDir) {
   installDomStubs();
-  const files = (await fs.readdir(bundlesDir))
+  const allJs = (await fs.readdir(bundlesDir))
     .filter((f) => f.endsWith('.js') && !f.includes('bundle.config'))
     .sort();
 
-  for (const file of files) {
+  for (const file of allJs) {
     const text = await fs.readFile(path.join(bundlesDir, file), 'utf8');
     assert.doesNotThrow(
       () => parse(text, { sourceType: 'module' }),
@@ -140,30 +95,21 @@ async function loadAllBundles(bundlesDir) {
     );
   }
 
-  const controller = { classes: new Map(), templates: new Map(), componentCategories: new Map() };
+  const entryFiles = allJs.filter((f) => f.startsWith('slice-bundle.'));
+  const controller = { classes: new Map(), templates: new Map(), componentCategories: new Map(), requestedStyles: new Set() };
   const stylesManager = { registerComponentStyles() {}, __sliceRegisteredComponentStyles: new Set() };
 
-  window.__SLICE_SHARED_DEPS__ = {};
-  const ordered = [
-    ...files.filter((f) => f.includes('vendor-shared')),
-    ...files.filter((f) => !f.includes('vendor-shared'))
-  ];
-
-  for (const file of ordered) {
-    const url = `file://${path.join(bundlesDir, file)}?t=${process.hrtime.bigint()}`;
+  for (const file of entryFiles) {
+    const url = `${pathToFileURL(path.join(bundlesDir, file)).href}?t=${process.hrtime.bigint()}`;
     const mod = await import(url);
     assert.equal(typeof mod.registerAll, 'function', `${file} must export registerAll`);
-    const registered = await mod.registerAll(controller, stylesManager);
-    if (file.includes('vendor-shared') && registered) {
-      Object.assign(window.__SLICE_SHARED_DEPS__, registered);
-    }
+    await mod.registerAll(controller, stylesManager);
   }
 
-  return { files, registered: [...controller.classes.keys()] };
+  return { files: allJs, registered: [...controller.classes.keys()], controller };
 }
 
 const padTo = (bytes, tag) => {
-  // Rough filler; the exact length only has to straddle the threshold.
   let out = '';
   let i = 0;
   while (out.length < bytes) {
@@ -173,16 +119,21 @@ const padTo = (bytes, tag) => {
   return out;
 };
 
-describe('the generator survives awkward project shapes', () => {
+describe('the native ESM bundler survives awkward project shapes', () => {
   const shapes = [
     {
       label: 'a single component',
       spec: { components: [{ name: 'Solo' }] }
     },
     {
-      label: 'component names with digits and underscores',
+      label: 'component names with digits, underscores, and dashes',
       spec: {
-        components: [{ name: 'my_btn' }, { name: 'Btn2' }, { name: 'X' }]
+        components: [
+          { name: 'my-btn', source: 'export default class MyBtn { r() { return 1; } }' },
+          { name: 'my_btn', source: 'export default class MyBtn2 { r() { return 2; } }' },
+          { name: 'Btn2' },
+          { name: 'X' }
+        ]
       }
     },
     {
@@ -232,6 +183,19 @@ describe('the generator survives awkward project shapes', () => {
           { name: 'Plain' }
         ]
       }
+    },
+    {
+      label: 'circular relative helpers (native ESM live bindings)',
+      spec: {
+        helpers: {
+          'a.js': "import { B } from './b.js';\nexport const A = 'a';\nexport const getAB = () => A + ':' + B;\n",
+          'b.js': "import { A } from './a.js';\nexport const B = 'b';\nexport const getBA = () => B + ':' + A;\n"
+        },
+        components: [
+          { name: 'Alpha', source: "import { getAB } from '../shared/a.js';\nexport default class Alpha { r() { return getAB(); } }" },
+          { name: 'Beta', source: "import { getBA } from '../shared/b.js';\nexport default class Beta { r() { return getBA(); } }" }
+        ]
+      }
     }
   ];
 
@@ -249,52 +213,6 @@ describe('the generator survives awkward project shapes', () => {
   }
 });
 
-describe('the vendor-shared size threshold has no broken boundary', () => {
-  // minVendorSharedTransformedSize is 2 * 1024. A helper on either side of it
-  // must produce a loadable bundle — the transitive-closure bug only appeared
-  // when a consumer cleared the threshold and its dependency did not.
-  const around = [
-    ['well under the threshold', 400],
-    ['just under the threshold', 2000],
-    ['around the threshold', 2048],
-    ['just over the threshold', 2100],
-    ['well over the threshold', 8000]
-  ];
-
-  for (const [label, bytes] of around) {
-    test(`a dependency ${label} (${bytes}B) still yields a loadable bundle`, async () => {
-      const { tmp, bundlesDir } = await generateProject({
-        helpers: {
-          'small.js': 'export const TAG = "tag";\n',
-          'big.js': "import { TAG } from './small.js';\n"
-            + "export function label(n) { return TAG + ':' + n; }\n"
-            + padTo(bytes, 'pad')
-        },
-        components: [
-          { name: 'Alpha', source: "import { label } from '../shared/big.js';\nexport default class Alpha { r() { return label('x'); } }" },
-          { name: 'Beta', source: "import { label } from '../shared/big.js';\nexport default class Beta { r() { return label('y'); } }" }
-        ]
-      });
-      try {
-        await loadAllBundles(bundlesDir);
-
-        // Whenever big.js was extracted, small.js must have come with it.
-        const vendorPath = path.join(bundlesDir, 'slice-bundle.vendor-shared.js');
-        if (await fs.pathExists(vendorPath)) {
-          const text = await fs.readFile(vendorPath, 'utf8');
-          const hasBig = text.includes('"Components/Visual/shared/big.js"] =');
-          const hasSmall = text.includes('"Components/Visual/shared/small.js"] =');
-          if (hasBig) {
-            assert.ok(hasSmall, 'big.js was extracted without its dependency small.js');
-          }
-        }
-      } finally {
-        await fs.remove(tmp);
-      }
-    });
-  }
-});
-
 describe('degenerate inputs do not crash the generator', () => {
   test('a project with no components at all', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-robust-empty-'));
@@ -302,15 +220,16 @@ describe('degenerate inputs do not crash the generator', () => {
       const gen = new BundleGenerator(import.meta.url, {
         components: [], routes: [], routeGroups: new Map(),
         metrics: { totalComponents: 0, totalRoutes: 0, sharedPercentage: 0, totalSize: 0 }
-      }, { output: 'src', bundler: 'v2' });
-      gen.sliceConfig = { externalDependencies: { enabled: true } };
+      }, { output: 'src', silent: true });
+      gen.sliceConfig = {};
       gen.srcPath = path.join(tmp, 'src');
       gen.bundlesPath = path.join(tmp, 'src', 'bundles');
       gen.distPath = path.join(tmp, 'dist');
-      gen.externalBundler = new ExternalModuleBundler({ resolveDir: tmp });
+      gen.componentsPath = path.join(tmp, 'src', 'Components');
 
-      const result = await muted(() => gen.generate());
+      const result = await gen.generate();
       assert.ok(result.config, 'an empty project must still produce a config');
+      assert.equal(result.config.format, 'esm');
     } finally {
       await fs.remove(tmp);
     }
@@ -326,53 +245,5 @@ describe('degenerate inputs do not crash the generator', () => {
     } finally {
       await fs.remove(tmp);
     }
-  });
-
-});
-
-// ── Known limitations ────────────────────────────────────────────────────
-// These pin behaviour the sweep above uncovered. They assert what the bundler
-// does *today*, not what it should do — if either is fixed, the test fails and
-// should be rewritten to assert the fix.
-
-describe('component names that are not valid identifiers now build', () => {
-  test('a dashed component name produces a loadable bundle', async () => {
-    // Was a known limitation: cleanJavaScript interpolated the raw name into
-    // identifier positions. It now keys the global by string and returns the
-    // module's real default export.
-    const { tmp, bundlesDir } = await generateProject({
-      components: [
-        { name: 'my-btn', source: 'export default class MyBtn { r() { return 1; } }' },
-        { name: 'my_btn', source: 'export default class MyBtn2 { r() { return 2; } }' }
-      ]
-    });
-    try {
-      const { registered } = await loadAllBundles(bundlesDir);
-      assert.ok(registered.includes('my-btn'), 'my-btn must register');
-      assert.ok(registered.includes('my_btn'), 'my_btn must register');
-    } finally {
-      await fs.remove(tmp);
-    }
-  });
-});
-
-describe('helper cycles fail the build instead of shipping', () => {
-  test('a cycle between shared helpers is reported, not emitted', async () => {
-    // Was a known limitation: the bundle emitted fine and threw on load. The
-    // generator now refuses, because eager IIFEs cannot reproduce ESM live
-    // bindings — see tests/dependency-cycle-detection.test.js.
-    const error = await generateProject({
-      helpers: {
-        'a.js': "import { B } from './b.js';\nexport const A = 'a' + B;\n" + padTo(2500, 'a'),
-        'b.js': "import { A } from './a.js';\nexport const B = 'b';\nexport const useA = () => A;\n" + padTo(2500, 'b')
-      },
-      components: [
-        { name: 'Alpha', source: "import { A } from '../shared/a.js';\nexport default class Alpha { r() { return A; } }" },
-        { name: 'Beta', source: "import { A } from '../shared/a.js';\nexport default class Beta { r() { return A; } }" }
-      ]
-    }).then(() => null, (e) => e);
-
-    assert.ok(error, 'the build must fail on a cycle');
-    assert.match(error.message, /Circular import/);
   });
 });

@@ -84,23 +84,6 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
         integrity: null,
         components: []
       },
-      // Only advertise the vendor-shared bundle when it was actually emitted
-      // (i.e. there were shared dependencies). Otherwise the config would
-      // reference a file that does not exist on disk -> 404 for any runtime
-      // that resolves it.
-      vendorShared: ctx.vendorShared.bundle
-        ? {
-            bundleKey: 'vendor-shared',
-            type: 'vendor-shared',
-            file: ctx.vendorShared.bundle?.file || ctx.vendorShared.file,
-            size: ctx.vendorShared.bundle?.size || 0,
-            hash: ctx.vendorShared.bundle?.hash || null,
-            integrity: ctx.vendorShared.bundle?.integrity || null,
-            dependencies: Array.from(ctx.vendorShared.sharedDependencySet).sort((a, b) => a.localeCompare(b)),
-            dependencyCount: ctx.vendorShared.sharedDependencySet.size,
-            routes: Array.from(ctx.vendorShared.bundleKeysUsingSharedDependencies).sort((a, b) => a.localeCompare(b))
-          }
-        : null,
       // Only advertise `critical.file` when a critical bundle was actually emitted
       // (components.length > 0). Otherwise the manifest would point to a nonexistent
       // `slice-bundle.critical.js`, causing a 404 boot crash in production.
@@ -113,15 +96,7 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
             components: ctx.bundles.critical.components.map((c) => c.name),
             ...(Array.isArray(ctx.bundles.critical.esmChunks) && ctx.bundles.critical.esmChunks.length > 0
               ? { esmChunks: ctx.bundles.critical.esmChunks }
-              : {}),
-            // When critical uses shared/isolated vendor dependencies it must load
-            // them first so the shared resolver finds them at registration time.
-            ...(() => {
-              const critDeps = ctx.vendorShared.criticalVendorDependencies instanceof Set && ctx.vendorShared.criticalVendorDependencies.size > 0
-                ? Array.from(ctx.vendorShared.criticalVendorDependencies).sort((a, b) => a.localeCompare(b))
-                : (ctx.vendorShared.criticalUsesShared ? ['vendor-shared'] : []);
-              return critDeps.length > 0 ? { dependencies: critDeps } : {};
-            })()
+              : {})
           }
         : {
             file: null,
@@ -155,35 +130,13 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
     routeDependencyGraph: {}
   };
 
-  // Register isolated heavy vendor chunks (e.g. `vendor-three`) so Controller
-  // resolves and loads them lazily only for routes that depend on them.
-  if (ctx.vendorShared.isolatedVendors instanceof Map) {
-    for (const [vendorKey, vendorEntry] of ctx.vendorShared.isolatedVendors.entries()) {
-      if (!vendorEntry?.bundle) continue;
-      config.bundles.routes[vendorKey] = {
-        path: [],
-        file: vendorEntry.bundle.file,
-        size: vendorEntry.bundle.size,
-        hash: vendorEntry.bundle.hash || null,
-        integrity: vendorEntry.bundle.integrity || null,
-        components: [],
-        dependencies: []
-      };
-    }
-  }
-
   const hasCriticalBundle = ctx.bundles.critical.components.length > 0;
 
   for (const [key, bundle] of Object.entries(ctx.bundles.routes)) {
     const routeIdentifier = Array.isArray(bundle.path || bundle.paths)
       ? key
       : (bundle.path || bundle.paths || key);
-    const usesVendorShared = ctx.vendorShared.bundleKeysUsingSharedDependencies.has(key)
-      || (bundle.dependencies || []).includes('vendor-shared');
-    const mergedDependencies = mergeBundleDependencies(
-      bundle.dependencies || [],
-      usesVendorShared ? ['vendor-shared'] : []
-    );
+    const mergedDependencies = mergeBundleDependencies(bundle.dependencies || []);
     const dependencies = hasCriticalBundle
       ? mergedDependencies
       : mergedDependencies.filter((dep) => dep !== 'critical');
