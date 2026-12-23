@@ -101,21 +101,32 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
             routes: Array.from(ctx.vendorShared.bundleKeysUsingSharedDependencies).sort((a, b) => a.localeCompare(b))
           }
         : null,
-      critical: {
-        file: ctx.bundles.critical.file,
-        size: ctx.bundles.critical.size,
-        hash: ctx.bundles.critical.hash || null,
-        integrity: ctx.bundles.critical.integrity || null,
-        components: ctx.bundles.critical.components.map((c) => c.name),
-        // When critical uses shared/isolated vendor dependencies it must load
-        // them first so the shared resolver finds them at registration time.
-        ...(() => {
-          const critDeps = ctx.vendorShared.criticalVendorDependencies instanceof Set && ctx.vendorShared.criticalVendorDependencies.size > 0
-            ? Array.from(ctx.vendorShared.criticalVendorDependencies).sort((a, b) => a.localeCompare(b))
-            : (ctx.vendorShared.criticalUsesShared ? ['vendor-shared'] : []);
-          return critDeps.length > 0 ? { dependencies: critDeps } : {};
-        })()
-      },
+      // Only advertise `critical.file` when a critical bundle was actually emitted
+      // (components.length > 0). Otherwise the manifest would point to a nonexistent
+      // `slice-bundle.critical.js`, causing a 404 boot crash in production.
+      critical: ctx.bundles.critical.components.length > 0
+        ? {
+            file: ctx.bundles.critical.file,
+            size: ctx.bundles.critical.size,
+            hash: ctx.bundles.critical.hash || null,
+            integrity: ctx.bundles.critical.integrity || null,
+            components: ctx.bundles.critical.components.map((c) => c.name),
+            // When critical uses shared/isolated vendor dependencies it must load
+            // them first so the shared resolver finds them at registration time.
+            ...(() => {
+              const critDeps = ctx.vendorShared.criticalVendorDependencies instanceof Set && ctx.vendorShared.criticalVendorDependencies.size > 0
+                ? Array.from(ctx.vendorShared.criticalVendorDependencies).sort((a, b) => a.localeCompare(b))
+                : (ctx.vendorShared.criticalUsesShared ? ['vendor-shared'] : []);
+              return critDeps.length > 0 ? { dependencies: critDeps } : {};
+            })()
+          }
+        : {
+            file: null,
+            size: 0,
+            hash: null,
+            integrity: null,
+            components: []
+          },
       routes: {}
     },
     routeBundles: {},
@@ -139,16 +150,21 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
     }
   }
 
+  const hasCriticalBundle = ctx.bundles.critical.components.length > 0;
+
   for (const [key, bundle] of Object.entries(ctx.bundles.routes)) {
     const routeIdentifier = Array.isArray(bundle.path || bundle.paths)
       ? key
       : (bundle.path || bundle.paths || key);
     const usesVendorShared = ctx.vendorShared.bundleKeysUsingSharedDependencies.has(key)
       || (bundle.dependencies || []).includes('vendor-shared');
-    const dependencies = mergeBundleDependencies(
+    const mergedDependencies = mergeBundleDependencies(
       bundle.dependencies || [],
       usesVendorShared ? ['vendor-shared'] : []
     );
+    const dependencies = hasCriticalBundle
+      ? mergedDependencies
+      : mergedDependencies.filter((dep) => dep !== 'critical');
 
     config.bundles.routes[key] = {
       path: bundle.path || bundle.paths || key,
@@ -166,7 +182,7 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
 
     for (const routePath of paths) {
       if (!config.routeBundles[routePath]) {
-        config.routeBundles[routePath] = ['critical'];
+        config.routeBundles[routePath] = hasCriticalBundle ? ['critical'] : [];
       }
       for (const dependency of dependencies.filter((dep) => dep !== 'critical')) {
         if (!config.routeBundles[routePath].includes(dependency)) {
@@ -187,7 +203,8 @@ export function generateBundleConfig(ctx, frameworkBundle = null) {
       }
 
       const edgeKeys = new Set(graphEntry.edges.map((edge) => `${edge.from}->${edge.to}`));
-      const orderedEdgeSources = ['critical', ...dependencies.filter((dependency) => dependency !== 'critical')];
+      const nonCriticalDeps = dependencies.filter((dependency) => dependency !== 'critical');
+      const orderedEdgeSources = hasCriticalBundle ? ['critical', ...nonCriticalDeps] : nonCriticalDeps;
       for (const source of orderedEdgeSources) {
         const edgeKey = `${source}->${key}`;
         if (!edgeKeys.has(edgeKey)) {
@@ -265,7 +282,7 @@ if (typeof window !== 'undefined' && window.slice && window.slice.controller) {
   window.slice.controller.bundleConfig = SLICE_BUNDLE_CONFIG;
 
   // Load critical bundle automatically
-  if (SLICE_BUNDLE_CONFIG.bundles.critical && !window.slice.controller.criticalBundleLoaded) {
+  if (SLICE_BUNDLE_CONFIG.bundles.critical && SLICE_BUNDLE_CONFIG.bundles.critical.file && !window.slice.controller.criticalBundleLoaded) {
     (async () => {
       const bundlePath = "/bundles/" + SLICE_BUNDLE_CONFIG.bundles.critical.file;
       const integrity = SLICE_BUNDLE_CONFIG.bundles.critical.integrity;

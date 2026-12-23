@@ -211,8 +211,10 @@ describe('bundling/planner/BudgetRebalancer — splitOversizedSharedCore', () =>
     const issues = collectBundleReferentialIssues(manifest);
     assert.deepEqual(issues.dangling, []);
     assert.deepEqual(issues.orphans, []);
-    assert.deepEqual(manifest.routeBundles['/'], ['critical', 'shared-core--p1', 'shared-core--p2', 'home']);
-    assert.deepEqual(manifest.routeBundles['/isolated'], ['critical', 'isolated']);
+    // When critical has 0 components, no phantom critical file or dependency is emitted
+    assert.equal(manifest.bundles.critical.file, null);
+    assert.deepEqual(manifest.routeBundles['/'], ['shared-core--p1', 'shared-core--p2', 'home']);
+    assert.deepEqual(manifest.routeBundles['/isolated'], ['isolated']);
   });
 
   test('leaves shared-core intact when under budget or single-component', () => {
