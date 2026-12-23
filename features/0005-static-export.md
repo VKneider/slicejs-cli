@@ -2,11 +2,11 @@
 id: "0005"
 title: "Static export: serve a Slice app without the Express server"
 repo: "slicejs-cli"
-status: in-progress
+status: implemented
 area: cli
 priority: medium
 created: 2026-11-08
-updated: 2026-11-15
+updated: 2026-12-23
 target: TBD
 owners: []
 related: []
@@ -240,3 +240,11 @@ user repeats, and the framework's own `--compress` flag already advertises
   ComponentsPage docs modules Express special-cases are copied to `bundles/`;
   `events/` and the rest of `Slice/` are no longer published. Custom host rules
   in `dist/public` now fail instead of being silently overwritten.
+- 2026-12-23 - **Automated Playwright E2E added (Journey 13):** Added automated
+  Chromium E2E (`repos/slice.js/tests/e2e/bundling-production.spec.mjs`) running
+  `slice export --host vercel --spa` + `slice export --check --host vercel`,
+  serving `dist-static/` from a pure static Node HTTP server (zero Express), and
+  verifying `__SLICE_APP_READY__`, lazy hashed vendor/route bundle loading, SPA
+  deep-link reloads, `SLICE_PUBLIC_*` env vars without secret leakage, absence
+  of `.env`/`Components/`/`/@slice-hmr*`, and `immutable`/`no-store` headers in
+  `vercel.json` (5/5 pass on `--repeat-each=5`). Marked `implemented`.
