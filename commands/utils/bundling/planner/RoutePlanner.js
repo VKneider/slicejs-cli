@@ -167,6 +167,14 @@ export function ensureUnassignedMultiRouteTargets(ctx, criticalNames) {
   }
 }
 
+function allocateRouteBundleKey(routesMap, routePath) {
+  const baseKey = routeToFileName(routePath) || 'route';
+  if (!routesMap[baseKey]) return baseKey;
+  let suffix = 2;
+  while (routesMap[`${baseKey}-${suffix}`]) suffix += 1;
+  return `${baseKey}-${suffix}`;
+}
+
 /**
  * Assigns components to per-route bundles.
  * @param {object} ctx
@@ -192,7 +200,9 @@ export function assignPerRouteBundles(ctx, criticalNames) {
 
     if (uniqueComponents.length === 0) continue;
 
-    const routeKey = routeToFileName(routePath);
+    // Prevent collisions when two distinct routes normalize to the same slug
+    // (e.g. `/` and `/home` both map to `home`, or `/a/b` and `/a-b`).
+    const routeKey = allocateRouteBundleKey(ctx.bundles.routes, routePath);
     const totalSize = uniqueComponents.reduce((sum, c) => sum + c.size, 0);
 
     ctx.bundles.routes[routeKey] = {
@@ -273,7 +283,7 @@ export function assignHybridBundles(ctx, criticalNames) {
             );
             if (uniqueComponents.length === 0) continue;
 
-            const routeKey = routeToFileName(routePath);
+            const routeKey = allocateRouteBundleKey(ctx.bundles.routes, routePath);
             const totalSize = uniqueComponents.reduce((sum, c) => sum + c.size, 0);
             ctx.bundles.routes[routeKey] = {
               path: routePath,

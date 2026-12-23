@@ -303,3 +303,50 @@ test('Native ESM bundler emits distinct entry files for budget-split route parts
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('RoutePlanner preserves both "/" and "/home" routes without overwriting on shared "home" slug', async () => {
+  const { root, srcDir, distDir, analysisData } = await createEsmFixtureProject();
+  const prevCwd = process.cwd();
+  process.chdir(root);
+
+  try {
+    // Give `/` (HomePage) and `/home` (AboutPage) distinct components in per-route mode
+    analysisData.routes = [
+      { path: '/', component: 'HomePage' },
+      { path: '/home', component: 'AboutPage' },
+      { path: '/analytics', component: 'AnalyticsPage' }
+    ];
+    analysisData.components[1].routes = new Set(['/home']);
+
+    const generator = new BundleGenerator(import.meta.url, analysisData, {
+      minify: true,
+      obfuscate: true,
+      hashFilenames: true,
+      output: 'dist',
+      silent: true
+    });
+    generator.srcPath = srcDir;
+    generator.distPath = distDir;
+    generator.bundlesPath = path.join(distDir, 'bundles');
+    generator.componentsPath = path.join(srcDir, 'Components');
+    generator.config.strategy = 'per-route';
+
+    await fs.mkdir(generator.bundlesPath, { recursive: true });
+    generator.identifyCriticalComponents();
+    generator.assignPerRouteBundles(new Set());
+    await generator.generateBundleFiles();
+    const config = generator.generateBundleConfig(null);
+
+    assert.ok(config.routeBundles['/']?.length > 0, 'Expected routeBundles["/"] to be present');
+    assert.ok(config.routeBundles['/home']?.length > 0, 'Expected routeBundles["/home"] to be present');
+    assert.notEqual(config.routeBundles['/'][0], config.routeBundles['/home'][0]);
+
+    const rootBundle = config.bundles.routes[config.routeBundles['/'][0]];
+    const homeBundle = config.bundles.routes[config.routeBundles['/home'][0]];
+    assert.deepEqual(rootBundle.components, ['HomePage']);
+    assert.deepEqual(homeBundle.components, ['AboutPage']);
+  } finally {
+    process.chdir(prevCwd);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
