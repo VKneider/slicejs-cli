@@ -64,8 +64,10 @@ test('production build stays within performance budgets', async () => {
       totalBundleBytes += sizes[f];
     }
     const cfg = await fs.readJson(path.join(bundlesDir, 'bundle.config.json'));
-    const criticalBytes = sizes['slice-bundle.critical.js'] || 0;
-    const frameworkBytes = sizes['slice-bundle.framework.js'] || 0;
+    const criticalBytes = sizes[cfg.bundles.critical?.file] || 0;
+    const frameworkBytes = sizes[cfg.bundles.framework?.file] || 0;
+    assert.match(cfg.bundles.critical?.file || '', /^slice-bundle\.critical\.[0-9a-f]{8}\.js$/, 'slice build defaults to content-hashed filenames');
+    assert.match(cfg.bundles.framework?.file || '', /^slice-bundle\.framework\.[0-9a-f]{8}\.js$/, 'framework bundle defaults to content-hashed filename');
     // The app's own output: everything except the framework package bundle.
     const appBundleBytes = totalBundleBytes - frameworkBytes;
 

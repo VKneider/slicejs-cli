@@ -206,7 +206,9 @@ export default async function build(options = {}) {
       output: 'dist',
       strictExternal: options.strictExternal,
       sourcemap: options.sourcemap,
-      hashFilenames: options.hashFilenames,
+      // Content-hashed filenames are enabled by default in production builds for
+      // immutable CDN/browser caching; pass `--no-hash-filenames` to opt out.
+      hashFilenames: options.hashFilenames !== false,
       includeDevtools: Boolean(options.includeDevtools),
       silent
     });

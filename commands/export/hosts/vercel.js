@@ -17,10 +17,15 @@ export default {
       ...securityHeaders,
       { key: 'Cache-Control', value: 'no-store' }
     ];
+    const immutableHeaders = [
+      ...securityHeaders,
+      { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }
+    ];
     const vercel = {
       headers: [
         { source: '/(.*)', headers: securityHeaders },
         { source: '/bundles/(.*)', headers: noStoreHeaders },
+        { source: '/bundles/slice-bundle.:name.:hash([0-9a-f]{8}).js', headers: immutableHeaders },
         { source: '/slice-env.json', headers: noStoreHeaders },
         { source: '/slice-env.generated.js', headers: noStoreHeaders }
       ]

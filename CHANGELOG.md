@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `slice build` and `slice export` now emit content-hashed bundle filenames
+  (`slice-bundle.<key>.<8-hex>.js`) by default for immutable CDN/browser caching (pass
+  `--no-hash-filenames` to opt out); `vercel` and `nginx` export host presets emit
+  `Cache-Control: public, max-age=31536000, immutable` for hashed bundles while keeping
+  `bundle.config.json` `no-store`.
 - **Production bundle size optimization (Phase 1 — `slicejs-cli:0006`):**
   - Dev-only Structural DevTools panels (`Debugger`, `EventManagerDebugger`,
     `ContextManagerDebugger`, `TranslatorDebugger`, `LeakInspector`, `LogViewer`) are excluded from
