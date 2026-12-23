@@ -6,6 +6,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import BundleGenerator from '../commands/utils/bundling/BundleGenerator.js';
 import ExternalModuleBundler from '../commands/utils/bundling/ExternalModuleBundler.js';
+import { linkNodeModules } from './helpers/linkNodeModules.js';
 
 const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -198,7 +199,7 @@ describe('bare imports inside relative helper modules', () => {
   test('a package imported only by a relative helper is resolved and bound in the helper', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-helper-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await linkNodeModules(CLI_ROOT, tmp, ['chalk']);
 
       const compDir = path.join(tmp, 'src', 'Components', 'Visual', 'Report');
       await fs.ensureDir(compDir);
@@ -249,7 +250,7 @@ describe('dynamic import() of bare packages in build', () => {
   test('a dynamically-imported package is bundled and the import() rewritten to the registry', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-dyn-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await linkNodeModules(CLI_ROOT, tmp, ['chalk']);
 
       const compDir = path.join(tmp, 'src', 'Components', 'Visual', 'Lazy');
       await fs.ensureDir(compDir);
@@ -290,7 +291,7 @@ describe('strict external mode (--strict-external)', () => {
   async function withMissingImportProject(fn) {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-strict-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await linkNodeModules(CLI_ROOT, tmp, ['chalk']);
       const dir = path.join(tmp, 'src', 'Components', 'Visual', 'Broken');
       await fs.ensureDir(dir);
       await fs.writeFile(path.join(dir, 'Broken.js'), [
@@ -348,7 +349,7 @@ describe('production bundle runtime contract (registerAll) with an external dep'
   test('the generated bundle registers the component and its external dep resolves', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-prod-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await linkNodeModules(CLI_ROOT, tmp, ['chalk']);
 
       const dir = path.join(tmp, 'src', 'Components', 'Visual', 'Widget');
       await fs.ensureDir(dir);
@@ -368,7 +369,7 @@ describe('production bundle runtime contract (registerAll) with an external dep'
         metrics: { totalComponents: 1, totalRoutes: 1, sharedPercentage: 0, totalSize: 3000 }
       };
 
-      const generator = new BundleGenerator(import.meta.url, analysisData, { output: 'src' });
+      const generator = new BundleGenerator(import.meta.url, analysisData, { output: 'src', bundler: 'v2' });
       generator.sliceConfig = { externalDependencies: { enabled: true } };
       bindGeneratorToProject(generator, tmp);
       await generator.generate();
@@ -414,7 +415,7 @@ describe('vendor-shared dedupe of external deps', () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-shared-'));
     try {
       // Make chalk resolvable from the temp project and route bundle writes there.
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await linkNodeModules(CLI_ROOT, tmp, ['chalk']);
 
       const makeComp = async (name) => {
         const dir = path.join(tmp, 'src', 'Components', 'Visual', name);
@@ -442,7 +443,7 @@ describe('vendor-shared dedupe of external deps', () => {
         metrics: { totalComponents: 2, totalRoutes: 2, sharedPercentage: 0, totalSize: 6000 }
       };
 
-      const generator = new BundleGenerator(import.meta.url, analysisData, { output: 'src' });
+      const generator = new BundleGenerator(import.meta.url, analysisData, { output: 'src', bundler: 'v2' });
       generator.sliceConfig = { externalDependencies: { enabled: true } };
       bindGeneratorToProject(generator, tmp);
 
@@ -477,7 +478,7 @@ describe('vendor-shared dedupe of external deps', () => {
   test('a package shared between the critical bundle and a route is deduped into vendor-shared', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-ext-crit-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await linkNodeModules(CLI_ROOT, tmp, ['chalk']);
 
       const makeComp = async (name, categoryType) => {
         const dir = path.join(tmp, 'src', 'Components', 'Visual', name);
@@ -504,7 +505,7 @@ describe('vendor-shared dedupe of external deps', () => {
         metrics: { totalComponents: 2, totalRoutes: 1, sharedPercentage: 0, totalSize: 6000 }
       };
 
-      const generator = new BundleGenerator(import.meta.url, analysisData, { output: 'src' });
+      const generator = new BundleGenerator(import.meta.url, analysisData, { output: 'src', bundler: 'v2' });
       generator.sliceConfig = { externalDependencies: { enabled: true } };
       bindGeneratorToProject(generator, tmp);
 

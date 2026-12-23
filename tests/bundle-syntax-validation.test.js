@@ -13,6 +13,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import BundleGenerator from '../commands/utils/bundling/BundleGenerator.js';
+import { linkNodeModules } from './helpers/linkNodeModules.js';
 
 const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -172,7 +173,7 @@ describe('emitted bundles are validated before being written', () => {
     // Structural guarantee: proves the guard covers critical, route, framework
     // and vendor-shared bundles, not just the paths a unit test happens to call.
     await withTmp(async (tmp) => {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await linkNodeModules(CLI_ROOT, tmp);
 
       const makeComp = async (name) => {
         const dir = path.join(tmp, 'src', 'Components', 'Visual', name);
@@ -192,7 +193,7 @@ describe('emitted bundles are validated before being written', () => {
         ],
         routeGroups: new Map(),
         metrics: { totalComponents: 2, totalRoutes: 2, sharedPercentage: 0, totalSize: 6000 }
-      }, { output: 'src' });
+      }, { output: 'src', bundler: 'v2' });
       gen.sliceConfig = { externalDependencies: { enabled: true } };
       bindPaths(gen, tmp);
 

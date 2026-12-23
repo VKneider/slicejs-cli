@@ -57,8 +57,8 @@ test('computeBundleIntegrity changes with component dependencies', () => {
   assert.notEqual(baseIntegrity, changedIntegrity);
 });
 
-test('generateBundleConfig outputs V2 manifest fields', () => {
-  const generator = new BundleGenerator(import.meta.url, {
+test('generateBundleConfig outputs V2 manifest fields when bundler is v2 and ESM by default', () => {
+  const analysis = {
     components: [],
     routes: [],
     metrics: {
@@ -67,14 +67,21 @@ test('generateBundleConfig outputs V2 manifest fields', () => {
       sharedPercentage: 0,
       totalSize: 0
     }
-  });
+  };
 
-  const config = generator.generateBundleConfig(null);
+  const esmGenerator = new BundleGenerator(import.meta.url, analysis);
+  const esmConfig = esmGenerator.generateBundleConfig(null);
+  assert.equal(esmConfig.format, 'esm');
+  assert.ok(esmConfig.generated);
+  assert.ok(esmConfig.bundles);
+  assert.ok(['enabled', 'disabled'].includes(esmConfig.loadingPolicy));
 
-  assert.equal(config.format, 'v2');
-  assert.ok(config.generated);
-  assert.ok(config.bundles);
-  assert.ok(['enabled', 'disabled'].includes(config.loadingPolicy));
+  const v2Generator = new BundleGenerator(import.meta.url, analysis, { bundler: 'v2' });
+  const v2Config = v2Generator.generateBundleConfig(null);
+  assert.equal(v2Config.format, 'v2');
+  assert.ok(v2Config.generated);
+  assert.ok(v2Config.bundles);
+  assert.ok(['enabled', 'disabled'].includes(v2Config.loadingPolicy));
 });
 
 test('loading policy is enabled when sliceConfig loading.enabled is true', () => {
@@ -154,6 +161,7 @@ test('shared-core is wired as dependency for affected route bundles', () => {
   });
 
   generator.config.minSharedUsage = 2;
+  generator.bundles.critical.components = [createComponent('AppShell')];
 
   generator.bundles.routes = {
     alpha: {

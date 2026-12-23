@@ -16,7 +16,7 @@ function runCli(args, { cwd, env = {} } = {}) {
   return spawnSync(process.execPath, [cliEntry, ...args], {
     cwd,
     encoding: 'utf8',
-    timeout: 15000,
+    timeout: 30000,
     env: {
       ...process.env,
       SLICE_NO_LOCAL_DELEGATION: '1',

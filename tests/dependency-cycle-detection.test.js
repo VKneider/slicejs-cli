@@ -17,6 +17,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import BundleGenerator from '../commands/utils/bundling/BundleGenerator.js';
 import ExternalModuleBundler from '../commands/utils/bundling/ExternalModuleBundler.js';
+import { linkNodeModules } from './helpers/linkNodeModules.js';
 
 const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -121,7 +122,7 @@ describe('a real project with a cycle fails to build', () => {
   test('generate() rejects instead of emitting a bundle that throws on load', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-cycle-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await linkNodeModules(CLI_ROOT, tmp);
       const sharedDir = path.join(tmp, 'src', 'Components', 'Visual', 'shared');
       await fs.ensureDir(sharedDir);
       await fs.writeFile(path.join(sharedDir, 'a.js'), "import { B } from './b.js';\nexport const A = 'a';\nexport const useB = () => B;\n");
@@ -140,7 +141,7 @@ describe('a real project with a cycle fails to build', () => {
         routes: [{ path: '/alpha', component: 'Alpha', dependencies: new Set(['Alpha']) }],
         routeGroups: new Map(),
         metrics: { totalComponents: 1, totalRoutes: 1, sharedPercentage: 0, totalSize: 3000 }
-      }, { output: 'src' });
+      }, { output: 'src', bundler: 'v2' });
       gen.sliceConfig = { externalDependencies: { enabled: true } };
       gen.srcPath = path.join(tmp, 'src');
       gen.bundlesPath = path.join(tmp, 'src', 'bundles');

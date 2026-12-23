@@ -15,6 +15,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import BundleGenerator from '../commands/utils/bundling/BundleGenerator.js';
 import ExternalModuleBundler from '../commands/utils/bundling/ExternalModuleBundler.js';
+import { linkNodeModules } from './helpers/linkNodeModules.js';
 
 const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -25,7 +26,7 @@ const padding = (tag) => Array.from({ length: 60 }, (_, i) =>
 
 async function buildProject(files) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-closure-'));
-  await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  await linkNodeModules(CLI_ROOT, tmp);
 
   const sharedDir = path.join(tmp, 'src', 'Components', 'Visual', 'shared');
   await fs.ensureDir(sharedDir);
@@ -56,7 +57,7 @@ async function buildProject(files) {
     ],
     routeGroups: new Map(),
     metrics: { totalComponents: 2, totalRoutes: 2, sharedPercentage: 0, totalSize: 6000 }
-  }, { output: 'src' });
+  }, { output: 'src', bundler: 'v2' });
   gen.sliceConfig = { externalDependencies: { enabled: true } };
   gen.srcPath = path.join(tmp, 'src');
   gen.bundlesPath = path.join(tmp, 'src', 'bundles');
@@ -162,7 +163,7 @@ describe('vendor-shared dependency closure', () => {
     // resolve undefined at runtime.
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'slice-closure-third-'));
     try {
-      await fs.symlink(path.join(CLI_ROOT, 'node_modules'), path.join(tmp, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      await linkNodeModules(CLI_ROOT, tmp);
       const sharedDir = path.join(tmp, 'src', 'Components', 'Visual', 'shared');
       await fs.ensureDir(sharedDir);
       await fs.writeFile(path.join(sharedDir, 'small.js'), 'export const TAG = "tag";\n');
@@ -200,7 +201,7 @@ describe('vendor-shared dependency closure', () => {
         ],
         routeGroups: new Map(),
         metrics: { totalComponents: 3, totalRoutes: 3, sharedPercentage: 0, totalSize: 9000 }
-      }, { output: 'src' });
+      }, { output: 'src', bundler: 'v2' });
       gen.sliceConfig = { externalDependencies: { enabled: true } };
       gen.srcPath = path.join(tmp, 'src');
       gen.bundlesPath = path.join(tmp, 'src', 'bundles');
