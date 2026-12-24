@@ -350,7 +350,7 @@ export default class DependencyAnalyzer {
     }
 
     if (enabledStructural.has('DevDock')) {
-      this.addFrameworkFileComponent('DevDock', 'DevDock');
+      this.addFrameworkFileComponent('DevDock', 'Debugger');
     }
   }
 
