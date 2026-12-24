@@ -7,12 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.8.0] - 2026-12-23
+
 ### Added
 
-- `slice build --include-devtools`: opt-in flag to include dev-only Structural DevTools panels in the
-  production `slice-bundle.framework.js` bundle (excluded by default).
+- **Native ESM `esbuild` production bundler (default):**
+  - Emits true native ES modules (`format: 'esm'`, `splitting: true`, `target: 'es2022'`) with
+    automatic cross-route shared chunks (`slice-chunk.<hash>.js`), strict CSP compatibility
+    (zero `new Function` / `eval`), and esbuild-bundled `slice-bundle.framework.<hash>.js`.
+- **Dev server live reload & CSS hot-swap (`slice dev`):**
+  - Watches `src/` and `api/` for CSS/theme hot-swap, live reload, automatic component registry
+    sync, and Shadow-DOM Error Overlay notifications.
+- `slice build --include-devtools`: opt-in flag to include dev-only Structural DevTools panels
+  (including `Debugger/DevDock`) in the production `slice-bundle.framework.js` bundle (excluded by
+  default).
 - `DependencyAnalyzer`: statically detects `DomService.reconcile(container, items, { component })`
-  component literals/constants and composes `fullPath` for nested `children` routes in `src/routes.js`.
+  component literals/constants and composes `fullPath` for nested `children` routes (including
+  index `path: ''`) for `MultiRoute` (`parentPath`) shells in `src/routes.js`.
 - `slice build --analyze` / `slice bundle --verbose`: size attribution report (`BundleReport`)
   showing raw/gzipped totals, JS vs embedded CSS/HTML breakdown, heaviest bundles, external npm
   packages, and exact transitive First-Load JS per route.
@@ -20,43 +31,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `slice build` and `slice export` now emit content-hashed bundle filenames
-  (`slice-bundle.<key>.<8-hex>.js`) by default for immutable CDN/browser caching (pass
-  `--no-hash-filenames` to opt out); `vercel` and `nginx` export host presets emit
+  (`slice-bundle.<key>.<8-hex>.js`, `slice-chunk.<hash>.js`) by default for immutable CDN/browser
+  caching (pass `--no-hash-filenames` to opt out); `vercel` and `nginx` export host presets emit
   `Cache-Control: public, max-age=31536000, immutable` for hashed bundles while keeping
   `bundle.config.json` `no-store`.
-- **Production bundle size optimization (Phase 1 — `slicejs-cli:0006`):**
-  - Dev-only Structural DevTools panels (`Debugger`, `EventManagerDebugger`,
+- Paired `slicejs-web-framework` dependency range updated to `^4.5.0`.
+- **Production bundle size optimization (`slicejs-cli:0006`):**
+  - Dev-only Structural DevTools panels (`Debugger`, `DevDock`, `EventManagerDebugger`,
     `ContextManagerDebugger`, `TranslatorDebugger`, `LeakInspector`, `LogViewer`) are excluded from
     production `slice-bundle.framework.js` by default (~39%–53% smaller framework bundles).
-  - `ExternalModuleBundler` performs selective named-export tree-shaking (`export { ... }`) for bare
-    npm packages when no namespace/dynamic/side-effect import exists, falling back cleanly to
-    `export *` otherwise (e.g., Conclave's `lucide` drops from ~468 KB to ~20 KB).
   - Embedded component `.css` and `.html` assets inside production bundles are minified when
     `minify` is enabled (CSS via `esbuild.transform`, HTML preserving `<pre>`/`<code>`/`<textarea>`).
   - App Shell `MultiRoute` views with static paths are bundled per route path instead of hoisting
-    every sibling view into `shared-core` (cutting `slicejs-components`'s `shared-core.js` from
-    5.0 MB to 1.15 MB, -77%).
-  - `rebalanceBundlesByBudget` merges the two smallest bundles instead of snowballing overflow
-    routes into a single tail mega-bundle, and `per-route` builds preserve one lazy chunk per route.
-  - Oversized `shared-core` bundles (>450 KB unminified source) are automatically split into bounded
-    `shared-core--pN` chunks while rewriting every referencing route bundle's `dependencies` list.
-  - Heavy external packages (>=50 KB) used by a subset of routes are isolated into dedicated lazy
-    `vendor-<pkg>` chunks (`registerVendorSharedDependencies: true`), preventing unrelated routes
-    from downloading heavy libraries (e.g., `three` 738 KB isolated to `/game` & `/playground` in
-    `slicejs-components`, shrinking `vendor-shared.js` from 777.5 KB to 39.3 KB, -94.9%).
-  - Coverage-aware shared component splitting moves heavy low-coverage shared components (>=25 KB
-    and <50% route coverage) into targeted `shared-<component>` lazy chunks instead of `shared-core`,
-    cutting median First-Load JS in `slicejs-components` from ~2.13 MB to 772 KB raw (202 KB gzip).
-  - Conditional boilerplate elision omits unused `SLICE_BUNDLE_DEPENDENCIES` and default-export
-    resolver helpers from pure component bundles.
+    every sibling view into `shared-core`.
+  - Heavy external packages used by a subset of routes stay isolated in split ESM chunks so
+    unrelated routes never download them on first load.
+
+### Removed
+
+- Removed the obsolete legacy V2 regex/IIFE bundler implementation (`BundleEmitter`,
+  `ArtifactWriter`, `SharedDepsPlanner`, `transform/*`, and `--legacy-bundler`) now that the
+  Native ESM `esbuild` bundler handles both app routes and the framework runtime bundle.
 
 ### Fixed
 
-- `ExportRewriter`: `export default class Foo {}` / `export default function foo() {}` inside
-  bundled helper modules now keeps `Foo`/`foo` bound in the module's outer IIFE scope instead of
-  wrapping it as a parenthesized expression, fixing `ReferenceError` when subsequent top-level
-  statements reference the exported class or function (e.g., `ThemeOverride` in
-  `slicejs-components`).
+- Prevented route bundle key collisions when distinct paths normalize to the same slug (e.g., `/`
+  and `/home`).
+- Omitted phantom `critical` bundle file and dependency entry when the critical bucket has 0
+  components.
+- Eliminated Windows directory symlink `EPERM` failures in CLI test helpers.
 
 ## [4.7.0] - 2026-12-14
 
@@ -509,7 +512,8 @@ scripts keep working.
 - **`slice update` / `slice upgrade` commands**: Removed from CLI and documentation.
 - **`postinstall` lifecycle hook**: `post.js` deleted, `"postinstall"` script removed from `package.json`.
 
-[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.7.0...HEAD
+[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.8.0...HEAD
+[4.8.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.8.0
 [4.7.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.7.0
 [4.6.2]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.6.2
 [4.6.1]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.6.1
