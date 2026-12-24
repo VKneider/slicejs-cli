@@ -3,7 +3,7 @@ import fs from 'fs-extra';
 import path from 'path';
 import { parse } from '@babel/parser';
 import traverse from '@babel/traverse';
-import { getSrcPath, getComponentsJsPath, getConfigPath, getPath } from '../PathHelper.js';
+import { getSrcPath, getComponentsJsPath, getConfigPath, getPath, joinRoot } from '../PathHelper.js';
 
 export default class DependencyAnalyzer {
   static DEVTOOLS_COMPONENTS = new Set([
@@ -18,11 +18,18 @@ export default class DependencyAnalyzer {
 
   constructor(moduleUrl, options = {}) {
     this.moduleUrl = moduleUrl;
+    this.projectRoot = options.projectRoot || null;
     this.silent = Boolean(options.silent);
     this.includeDevtools = Boolean(options.includeDevtools);
-    this.componentsPath = path.dirname(getComponentsJsPath(moduleUrl));
-    this.frameworkComponentsPath = getPath(moduleUrl, 'node_modules', 'slicejs-web-framework', 'Slice', 'Components', 'Structural');
-    this.routesPath = getSrcPath(moduleUrl, 'routes.js');
+    this.includeFramework = options.includeFramework !== false;
+    this.allowMissingRoutes = Boolean(options.allowMissingRoutes);
+    this.componentsPath = path.dirname(getComponentsJsPath(moduleUrl, this.projectRoot));
+    this.frameworkComponentsPath = this.projectRoot
+      ? joinRoot(this.projectRoot, 'node_modules', 'slicejs-web-framework', 'Slice', 'Components', 'Structural')
+      : getPath(moduleUrl, 'node_modules', 'slicejs-web-framework', 'Slice', 'Components', 'Structural');
+    this.routesPath = this.projectRoot
+      ? joinRoot(this.projectRoot, 'src', 'routes.js')
+      : getSrcPath(moduleUrl, 'routes.js');
 
     // Analysis storage
     this.components = new Map();
@@ -62,7 +69,9 @@ export default class DependencyAnalyzer {
 
     // 2. Analyze component files
     await this.analyzeComponents();
-    await this.analyzeFrameworkComponents();
+    if (this.includeFramework) {
+      await this.analyzeFrameworkComponents();
+    }
 
     // 3. Load and analyze routes
     await this.analyzeRoutes();
@@ -116,7 +125,7 @@ export default class DependencyAnalyzer {
    */
   async loadComponentsConfig() {
     const componentsConfigPath = path.join(this.componentsPath, 'components.js');
-    const configPath = getConfigPath(this.moduleUrl);
+    const configPath = getConfigPath(this.moduleUrl, this.projectRoot);
     let sliceConfig = {};
 
     if (!await fs.pathExists(componentsConfigPath)) {
@@ -159,7 +168,9 @@ export default class DependencyAnalyzer {
       // Resolve category path from config if available
       let categoryPath = path.join(this.componentsPath, categoryName);
       if (configCategory?.path) {
-        categoryPath = getSrcPath(this.moduleUrl, configCategory.path);
+        categoryPath = this.projectRoot
+          ? joinRoot(this.projectRoot, 'src', configCategory.path)
+          : getSrcPath(this.moduleUrl, configCategory.path);
       }
 
       if (await fs.pathExists(categoryPath)) {
@@ -289,7 +300,7 @@ export default class DependencyAnalyzer {
     if (!await fs.pathExists(this.frameworkComponentsPath)) {
       return;
     }
-    const frameworkConfigPath = getConfigPath(this.moduleUrl);
+    const frameworkConfigPath = getConfigPath(this.moduleUrl, this.projectRoot);
     let frameworkConfig = {};
     try {
       frameworkConfig = await fs.readJson(frameworkConfigPath);
@@ -908,6 +919,10 @@ export default class DependencyAnalyzer {
    */
   async analyzeRoutes() {
     if (!await fs.pathExists(this.routesPath)) {
+      if (this.allowMissingRoutes) {
+        this.routeGroups = new Map();
+        return;
+      }
       throw new Error(`routes.js not found at expected path: ${this.routesPath}. Ensure your routes.js file exists in the src directory.`);
     }
 

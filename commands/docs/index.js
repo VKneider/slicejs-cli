@@ -7,14 +7,15 @@ import { generateTypesFile, runGenerateTypes } from '../types/types.js';
 import { scanComponentCatalog, loadProjectConfig } from '../utils/componentCatalog.js';
 import { checkAgents, generateAgents } from './agents.js';
 import { checkEventDocs, generateEventDocs } from './events.js';
+import { checkComponentDocs, generateComponentDocs } from '../diagram/diagram.js';
 import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 
-const TARGETS = new Set(['all', 'agents', 'types', 'events']);
+const TARGETS = new Set(['all', 'agents', 'types', 'events', 'components']);
 
 function normalizeTarget(target) {
    const value = String(target || 'all').toLowerCase();
    if (!TARGETS.has(value)) {
-      throw new Error(`Unknown docs target "${target}". Use all, agents, types, or events.`);
+      throw new Error(`Unknown docs target "${target}". Use all, agents, types, events, or components.`);
    }
    return value;
 }
@@ -35,7 +36,7 @@ export async function hasDocumentationScaffold(projectRoot) {
    return fs.pathExists(path.join(projectRoot, 'docs', 'events', 'index.md'));
 }
 
-export async function generateDocs({ projectRoot, target = 'all', outputPath, json = false, silent = false }) {
+export async function generateDocs({ projectRoot, target = 'all', outputPath, style, preset, json = false, silent = false }) {
    const asJson = Boolean(json);
    const quiet = asJson || Boolean(silent);
    let only;
@@ -47,7 +48,7 @@ export async function generateDocs({ projectRoot, target = 'all', outputPath, js
             command: 'slice docs generate',
             code: 'docs.unknown-target',
             message: error.message,
-            fix: 'Re-run with one of: slice docs generate [all|agents|types|events].',
+            fix: 'Re-run with one of: slice docs generate [all|agents|types|events|components].',
             json: true
          });
          return { ok: false, written: [] };
@@ -72,7 +73,14 @@ export async function generateDocs({ projectRoot, target = 'all', outputPath, js
    }
 
    if (only === 'all' || only === 'events') {
-      const result = await generateEventDocs({ projectRoot });
+      const result = await generateEventDocs({ projectRoot, style, preset });
+      written.push(...result.files);
+   }
+
+   // Component diagrams are strictly on-demand (opt-in via `slice docs generate components`
+   // or `slice diagram`), never forced on every `slice docs generate` / CI `docs check` run.
+   if (only === 'components') {
+      const result = await generateComponentDocs({ projectRoot, style, preset });
       written.push(...result.files);
    }
 
@@ -146,6 +154,11 @@ export async function checkDocs({ projectRoot, target = 'all', json = false, sil
 
    if (only === 'all' || only === 'events') {
       const result = await checkEventDocs({ projectRoot });
+      issues.push(...result.issues);
+   }
+
+   if (only === 'components') {
+      const result = await checkComponentDocs({ projectRoot });
       issues.push(...result.issues);
    }
 

@@ -107,10 +107,13 @@ allowBuilds:
 | `slice init` | Initialize a Slice.js project |
 | `slice dev` | Development server with hot reload |
 | `slice build` | Build for production |
+| `slice export` | Package production build for a static host (experimental) |
 | `slice start` | Serve production build |
 | `slice get <component>` | Install components from the official registry |
 | `slice browse` | Browse available components |
 | `slice component create` | Create a local component |
+| `slice docs generate` / `check` | Generate or drift-check project `AGENTS.md`, types, and `docs/events/*` |
+| `slice diagram` | Generate or export interactive component & event architecture diagrams on demand (`--view`, `--component`, `--events`, `--preset`, `--format`, `--open`) |
 | `slice skill add` | Install the Slice.js Claude Code skill into `.claude/skills/` |
 | `slice doctor` | Run project diagnostics |
 | `slice lint` | Run ESLint with the shared Slice config |

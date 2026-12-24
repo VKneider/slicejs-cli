@@ -129,15 +129,18 @@ test('diagram.html keeps every node inside the viewBox when one event has many e
       }
       await generateEventDocs({ projectRoot: root });
       const html = await fs.readFile(path.join(root, 'docs', 'events', 'diagram.html'), 'utf8');
-      const viewBox = html.match(/viewBox="0 0 1100 (\d+)"/);
-      assert.ok(viewBox);
-      const viewHeight = Number(viewBox[1]);
-      const boxes = [...html.matchAll(/<rect x="[\d.]+" y="(-?[\d.]+)" width="[\d.]+" height="(\d+)"/g)]
-         .map((match) => ({ y: Number(match[1]), height: Number(match[2]) }));
+      const viewBox = html.match(/id="diagram-svg"\s+viewBox="0 0 ([\d.]+) ([\d.]+)"/);
+      assert.ok(viewBox, 'diagram.html must emit a valid numeric viewBox on #diagram-svg');
+      const viewWidth = Number(viewBox[1]);
+      const viewHeight = Number(viewBox[2]);
+      const boxes = [...html.matchAll(/<rect class="node-box" x="(-?[\d.]+)" y="(-?[\d.]+)" width="([\d.]+)" height="([\d.]+)"/g)]
+         .map((match) => ({ x: Number(match[1]), y: Number(match[2]), width: Number(match[3]), height: Number(match[4]) }));
       assert.ok(boxes.length >= 9);
       for (const box of boxes) {
+         assert.ok(box.x >= 0, `a node sits left of the viewBox (x=${box.x})`);
          assert.ok(box.y >= 0, `a node sits above the viewBox (y=${box.y})`);
-         assert.ok(box.y + box.height <= viewHeight, `a node overflows the ${viewHeight}px viewBox (y=${box.y})`);
+         assert.ok(box.x + box.width <= viewWidth + 1, `a node overflows the ${viewWidth}px viewBox (x=${box.x})`);
+         assert.ok(box.y + box.height <= viewHeight + 1, `a node overflows the ${viewHeight}px viewBox (y=${box.y})`);
       }
    } finally {
       await cleanupTestProject(root);
@@ -185,11 +188,16 @@ test('event docs group by namespace and ignore specs/tests', async () => {
       const html = await fs.readFile(path.join(root, 'docs', 'events', 'diagram.html'), 'utf8');
       assert.match(html, /cart:add/);
       assert.match(html, /<svg/);
-      // The two sides name their role: a box on the left emits, one on the right listens.
-      assert.match(html, /class="col"[^>]*>Emitters</);
-      assert.match(html, /class="col"[^>]*>Listeners</);
-      assert.match(html, /class="emitter"><rect/);
-      assert.match(html, /class="listener"><rect/);
+      // Event diagram shares the Slice.js brand system, Sugiyama orthogonal layout, and 5 visual/export presets.
+      assert.match(html, /data-style="engineering"/);
+      assert.match(html, /id="preset-select"/);
+      assert.match(html, /data-export="drawio"/);
+      assert.match(html, /data-export="excalidraw"/);
+      assert.match(html, /class="node-group kind-event event"/);
+      assert.match(html, /<path class="edge-path /);
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      assert.ok(scriptMatch, 'event diagram.html must embed interactive layout script');
+      assert.doesNotThrow(() => new Function(scriptMatch[1]), 'embedded event viewer JS must compile cleanly');
 
       assert.deepEqual(await checkEventDocs({ projectRoot: root }), { ok: true, issues: [] });
       await fs.writeFile(

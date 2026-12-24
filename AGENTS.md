@@ -15,6 +15,8 @@ slicejs-cli/
 │   ├── deleteComponent/                # slice component delete
 │   ├── doctor/doctor.js               # slice doctor
 │   ├── types/types.js                 # slice types generate
+│   ├── docs/                          # slice docs list/search/get/generate/check
+│   ├── diagram/                       # slice diagram (zero-dep Sugiyama layout, themes/presets, Draw.io/Excalidraw/SVG/D2/HTML exporters)
 │   ├── bundle/bundle.js               # bundling logic
 │   ├── export/                        # slice export (experimental)
 │   │   ├── export.js                  # orchestration only

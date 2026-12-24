@@ -32,6 +32,7 @@ import setupLintCommand from './commands/setup/lint.js';
 import { runGenerateTypes } from './commands/types/types.js';
 import { runDocsGet, runDocsList, runDocsSearch } from './commands/docs/docs.js';
 import { checkDocs, generateDocs, hasDocumentationScaffold } from './commands/docs/index.js';
+import { runDiagramCommand } from './commands/diagram/diagram.js';
 
 async function syncAgentDocs({ quiet = false } = {}) {
   const projectRoot = getProjectRoot(import.meta.url);
@@ -781,8 +782,10 @@ docsCommand
 
 docsCommand
   .command("generate [target]")
-  .description("Generate project documentation: all, agents, types, or events")
+  .description("Generate project documentation: all, agents, types, events, or components")
   .option("-o, --output <path>", "Custom types output path", "src/slice-build.generated.d.ts")
+  .option("--preset <name>", "Diagram theme preset: slice-engineering, slice-minimal, blueprint-cad, sketch-board, monochrome-print")
+  .option("--style <preset>", "Alias for --preset (engineering or minimal)")
   .option("--json", "Print machine-readable JSON")
   .action(async (target, options) => {
     await runWithVersionCheck(async () => {
@@ -790,6 +793,8 @@ docsCommand
         projectRoot: getProjectRoot(import.meta.url),
         target: target || 'all',
         outputPath: options.output,
+        preset: options.preset,
+        style: options.style,
         json: Boolean(options?.json)
       });
       return res?.ok !== false;
@@ -798,7 +803,7 @@ docsCommand
 
 docsCommand
   .command("check [target]")
-  .description("Check generated project documentation for drift: all, agents, types, or events")
+  .description("Check generated project documentation for drift: all, agents, types, events, or components")
   .option("--json", "Print machine-readable JSON findings and next steps")
   .action(async (target, options) => {
     await runWithVersionCheck(async () => {
@@ -808,6 +813,32 @@ docsCommand
         json: Boolean(options?.json)
       });
       return result.ok;
+    });
+  });
+
+// DIAGRAM COMMAND - Interactive component & event hierarchy diagrams + multi-format export
+sliceClient
+  .command("diagram")
+  .description("Generate or export component & event diagrams (HTML, SVG, Draw.io, Excalidraw, D2, Mermaid, ASCII, JSON)")
+  .option("--view <route>", "Scope hierarchy to a specific route path or route component (e.g. /dashboard)")
+  .option("--component <name>", "Scope to a component's upstream/downstream neighborhood")
+  .option("--events", "Generate or export the project event flow graph instead of component hierarchy")
+  .option("--namespace <ns>", "Filter event graph to a single namespace (used with --events)")
+  .option("--depth <n>", "Maximum traversal depth (non-negative integer)")
+  .option("--direction <dir>", "Neighborhood direction for --component: both, downstream, or upstream", "both")
+  .option("--layout <orientation>", "Layout orientation: TD (top-down) or LR (left-right)")
+  .option("--preset <name>", "Visual/export preset: slice-engineering, slice-minimal, blueprint-cad, sketch-board, monochrome-print")
+  .option("--style <preset>", "Alias for --preset (engineering or minimal)")
+  .option("--format <fmt>", "Output format: ascii, mmd, html, svg, drawio, excalidraw, d2, or json")
+  .option("-o, --out <path>", "Write output to a custom file path (auto-infers format from extension)")
+  .option("--open", "Generate interactive HTML and open it in the default browser")
+  .option("--hide-services", "Exclude Service singletons from the diagram")
+  .option("--hide-visual", "Exclude Visual UI primitives from the diagram")
+  .option("--no-lazy", "Exclude lazy MultiRoute sub-views")
+  .option("--json", "Print machine-readable JSON graph")
+  .action(async (options) => {
+    await runWithVersionCheck(async () => {
+      return await runDiagramCommand(options, getProjectRoot(import.meta.url));
     });
   });
 
@@ -1206,6 +1237,7 @@ Common Usage Examples (non-interactive / agent-ready):
   slice doctor --json                     - Run project diagnostics with structured findings
   slice docs check --json                 - Verify AGENTS.md, types, and event docs
   slice docs generate --json              - Regenerate AGENTS.md, types, and event docs
+  slice diagram --view / --open           - Open interactive component hierarchy diagram for a route
   slice seo check --json                  - Validate seo.json and sitemap.xml
   slice translator check --json           - Verify translation keys across all locales
   slice lint --json                       - Run ESLint with structured findings
