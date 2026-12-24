@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.9.0] - 2026-12-24
+
+### Added
+
+- **Interactive Component & Event Diagrams with Shared Slice.js Brand System (`slice diagram`, `slice docs generate components|events`):**
+  - Zero-dependency pure-ESM Sugiyama layered DAG layout engine with cycle breaking, barycenter
+    crossing minimization, median-aligned compaction, distributed ports, non-overlapping orthogonal
+    channel routing, and compound group hulls (`commands/diagram/layoutEngine.js`) — powering both
+    component hierarchy diagrams and event flow diagrams (`docs/events/diagram.html`).
+  - Shared official Slice.js Deep Ocean & Petrol visual system (`commands/diagram/theme.js`) with
+    the Slice.js mark, Dark/Light themes, and **5 curated visual & export presets**:
+    `slice-engineering`, `slice-minimal`, `blueprint-cad`, `sketch-board`, and `monochrome-print`.
+  - Zero-dependency multi-format exporters (`commands/diagram/exporters.js`) available both via CLI
+    (`--format drawio|excalidraw|svg|d2|mmd|html|ascii|json`, auto-inferred from `--out`) and 1-click
+    in both HTML explorers: native editable **Draw.io XML (`.drawio`)**, **Excalidraw v2 JSON
+    (`.excalidraw`)**, standalone publication **SVG**, **D2**, **Mermaid**, **PNG 2×**, and **JSON**.
+  - `slice diagram`: supports `--view <route>` (isolates both nested and flat `MultiRoute` views
+    without leaking sibling routes), `--component <name>` (`--direction both|downstream|upstream`,
+    `--depth <n>`), `--events` (with optional `--namespace <ns>`), `--preset <name>` (alias `--style`),
+    `--format <fmt>`, `--layout TD|LR`, `--hide-services`, `--hide-visual`, `--no-lazy`, `--out <path>`,
+    `--open`, and `--json`.
+  - Standalone, zero-CDN, offline HTML explorers with live scope/namespace switching, search (`/`),
+    pan/zoom, minimap, lineage highlighting (upstream/downstream), subtree collapse/expand, slide-over
+    inspector (`static props`, event payload schemas & `file:line` sites, routes, code size, `usedBy`,
+    dynamic `slice.build()` / drift audit), URL hash deep-linking, and 1-click export to Draw.io,
+    Excalidraw, SVG, PNG 2×, D2, Mermaid, and JSON.
+  - `slice docs generate components` and `slice docs check components` (opt-in / on-demand, excluded
+    from `all` so diagrams never block CI drift gates) write `docs/components/{index.md, graph.json, diagram.mmd, diagram-<route>.mmd, diagram.html}`.
+
 ## [4.8.0] - 2026-12-23
 
 ### Added
@@ -512,7 +541,8 @@ scripts keep working.
 - **`slice update` / `slice upgrade` commands**: Removed from CLI and documentation.
 - **`postinstall` lifecycle hook**: `post.js` deleted, `"postinstall"` script removed from `package.json`.
 
-[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.8.0...HEAD
+[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.9.0...HEAD
+[4.9.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.0
 [4.8.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.8.0
 [4.7.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.7.0
 [4.6.2]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.6.2
