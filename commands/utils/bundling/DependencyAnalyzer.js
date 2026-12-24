@@ -8,6 +8,7 @@ import { getSrcPath, getComponentsJsPath, getConfigPath, getPath } from '../Path
 export default class DependencyAnalyzer {
   static DEVTOOLS_COMPONENTS = new Set([
     'Debugger',
+    'DevDock',
     'EventManagerDebugger',
     'ContextManagerDebugger',
     'TranslatorDebugger',
@@ -347,6 +348,10 @@ export default class DependencyAnalyzer {
     if (enabledStructural.has('LeakInspector')) {
       this.addFrameworkFileComponent('LeakInspector', 'LeakInspector');
     }
+
+    if (enabledStructural.has('DevDock')) {
+      this.addFrameworkFileComponent('DevDock', 'DevDock');
+    }
   }
 
   addFrameworkFileComponent(componentName, folderName) {
@@ -416,6 +421,18 @@ export default class DependencyAnalyzer {
 
       if (config?.debugger?.leakInspector?.enabled) {
         enabled.add('LeakInspector');
+      }
+
+      const anyDevPanel = Boolean(
+        config?.debugger?.enabled ||
+        config?.events?.ui?.enabled ||
+        config?.context?.ui?.enabled ||
+        config?.translator?.ui?.enabled ||
+        config?.debugger?.leakInspector?.enabled ||
+        config?.logger?.ui?.enabled
+      );
+      if (config?.debugger?.dock?.enabled === true || (config?.debugger?.dock?.enabled !== false && anyDevPanel)) {
+        enabled.add('DevDock');
       }
     }
 
