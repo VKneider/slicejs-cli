@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.9.2] - 2026-12-25
+
+### Added
+
+- **Category / Domain grouping (`--group-by category`):** C4-style container hulls that cluster and box components by category (`Domain`, `Providers`, `Core`, `AppComponents`, `Visual`) alongside `shell` (MultiRoute lazy views) and `none`.
+- **Bundle-weight heatmap mode (`--heatmap`):** colors component cards by source weight (`<5 KB`, `5–15 KB`, `15–40 KB`, `>=40 KB`) with KB badges and a weight legend across live HTML and exported SVG/PNG.
+- **Double-click drill-down + breadcrumb navigation:** double-clicking any route or component isolates its subtree with a floating `All / ...` breadcrumb pill to step back cleanly.
+- **1-click `Copy PNG to clipboard`:** copies the active WYSIWYG 2× PNG directly to the system clipboard from both component and event explorers (with automatic file download fallback).
+
+### Fixed
+
+- **Collision-free top-layer edge labels:** edge labels now render above node cards and choose unobstructed channel segments so route labels never clip behind components.
+- **Auto-pruned dangling routes:** when filters like `--hide-visual` remove all targets of a route (such as `/404 → NotFound`), the orphaned route pill is automatically pruned.
+- **Single-row toolbar at 1280–1440px:** consolidated layer toggles, grouping, depth, and heatmap into a compact **`Filters`** popover with an active-filter counter badge.
+
 ## [4.9.1] - 2026-12-25
 
 ### Added
@@ -555,7 +570,8 @@ scripts keep working.
 - **`slice update` / `slice upgrade` commands**: Removed from CLI and documentation.
 - **`postinstall` lifecycle hook**: `post.js` deleted, `"postinstall"` script removed from `package.json`.
 
-[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.9.1...HEAD
+[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.9.2...HEAD
+[4.9.2]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.2
 [4.9.1]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.1
 [4.9.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.0
 [4.8.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.8.0
