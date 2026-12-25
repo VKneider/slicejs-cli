@@ -90,7 +90,8 @@ export function renderInteractiveHtml(fullGraph, initialState = {}) {
       hideServices: Boolean(initialState.hideServices),
       hideVisual: Boolean(initialState.hideVisual),
       includeLazy: initialState.includeLazy !== false,
-      groupShells: initialState.groupShells !== false,
+      groupBy: initialState.groupBy || (initialState.groupShells === false ? 'none' : 'shell'),
+      heatmap: Boolean(initialState.heatmap),
       includeInternal: Boolean(initialState.includeInternal),
       exclude: Array.isArray(initialState.exclude) ? initialState.exclude : []
     }
@@ -273,8 +274,9 @@ svg#diagram-svg { width: 100%; height: 100%; display: block; user-select: none; 
 }
 
 :root[data-style="minimal"] .edge-label-group { opacity: 0; transition: opacity 120ms; }
-:root[data-style="minimal"] .edge-group.is-upstream .edge-label-group,
-:root[data-style="minimal"] .edge-group.is-downstream .edge-label-group { opacity: 1; }
+:root[data-style="minimal"] .edge-label-group.is-upstream,
+:root[data-style="minimal"] .edge-label-group.is-downstream { opacity: 1; }
+.edge-label-group.is-dimmed { opacity: 0.12; }
 
 :root[data-style="minimal"] .node-box {
   stroke-width: 1.1;
@@ -444,6 +446,74 @@ svg#diagram-svg { width: 100%; height: 100%; display: block; user-select: none; 
 }
 .dropdown-menu button:hover { background: var(--surface-raised); color: var(--primary-bright); }
 
+.filter-popover {
+  position: absolute;
+  top: 34px;
+  left: 0;
+  width: 248px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow-md);
+  padding: 10px 12px;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 45;
+}
+.filter-popover.open { display: flex; }
+.filter-group-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.filter-row input[type="checkbox"] { accent-color: var(--primary); cursor: pointer; }
+.filter-row select { height: 26px; font-size: 11.5px; padding: 0 6px; }
+.filter-divider { height: 1px; background: var(--border-subtle); margin: 2px 0; }
+
+.breadcrumb-bar {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  display: none;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: var(--shadow-sm);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  z-index: 16;
+}
+.breadcrumb-bar.show { display: inline-flex; }
+.crumb-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+}
+.crumb-btn:hover { background: var(--surface-raised); color: var(--primary-bright); }
+.crumb-btn.current { color: var(--text); font-weight: 600; cursor: default; }
+.crumb-sep { color: var(--text-muted); }
+
 .toast {
   position: fixed;
   bottom: 18px;
@@ -501,20 +571,40 @@ ${GENERATED_MD_MARKER}
 
     <span class="sep"></span>
 
-    <button id="btn-services" class="ctrl-btn" title="Toggle Service singletons">Services</button>
-    <button id="btn-visual" class="ctrl-btn" title="Toggle Visual UI primitives">Visual</button>
-    <button id="btn-lazy" class="ctrl-btn" title="Toggle lazy MultiRoute sub-views">Lazy</button>
-    <button id="btn-groups" class="ctrl-btn" title="Group MultiRoute lazy sub-views">Groups</button>
-    <button id="btn-tests" class="ctrl-btn" title="Show/hide internal test harness routes &amp; components" style="display:none">Tests</button>
-
-    <select id="depth-select" class="ctrl-select" title="Max hierarchy depth">
-      <option value="0">Depth: All</option>
-      <option value="1">Depth: 1</option>
-      <option value="2">Depth: 2</option>
-      <option value="3">Depth: 3</option>
-      <option value="4">Depth: 4</option>
-      <option value="5">Depth: 5</option>
-    </select>
+    <div class="menu-wrap">
+      <button id="btn-filters" class="ctrl-btn" title="Filter layers, grouping, depth, and weight heatmap">
+        <span>Filters</span>
+      </button>
+      <div id="filter-popover" class="filter-popover">
+        <div class="filter-group-title">Visible layers</div>
+        <label class="filter-row"><span>Services</span><input id="chk-services" type="checkbox" checked></label>
+        <label class="filter-row"><span>Visual UI</span><input id="chk-visual" type="checkbox" checked></label>
+        <label class="filter-row"><span>Lazy MultiRoute views</span><input id="chk-lazy" type="checkbox" checked></label>
+        <label class="filter-row" id="row-tests" style="display:none"><span>Test harnesses</span><input id="chk-tests" type="checkbox"></label>
+        <div class="filter-divider"></div>
+        <div class="filter-group-title">Structure &amp; analysis</div>
+        <div class="filter-row">
+          <span>Group by</span>
+          <select id="group-select" class="ctrl-select">
+            <option value="shell">Lazy views</option>
+            <option value="category">Category (C4)</option>
+            <option value="none">Off</option>
+          </select>
+        </div>
+        <div class="filter-row">
+          <span>Max depth</span>
+          <select id="depth-select" class="ctrl-select">
+            <option value="0">All</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+          </select>
+        </div>
+        <label class="filter-row"><span>Weight heatmap (KB)</span><input id="chk-heatmap" type="checkbox"></label>
+      </div>
+    </div>
 
     <div class="seg-group" title="Layout direction">
       <button id="dir-td" type="button">TD</button>
@@ -552,8 +642,9 @@ ${GENERATED_MD_MARKER}
         <span>Export</span>
       </button>
       <div id="export-menu" class="dropdown-menu">
-        <button type="button" data-export="svg">Download SVG</button>
+        <button type="button" data-export="copy-png">Copy PNG to clipboard</button>
         <button type="button" data-export="png">Download PNG (2×)</button>
+        <button type="button" data-export="svg">Download SVG</button>
         <button type="button" data-export="drawio">Download Draw.io (.drawio)</button>
         <button type="button" data-export="excalidraw">Download Excalidraw</button>
         <button type="button" data-export="mmd">Copy Mermaid (.mmd)</button>
@@ -565,6 +656,7 @@ ${GENERATED_MD_MARKER}
 
   <main class="workspace">
     <div class="canvas-wrap slice-canvas-surface" id="canvas-wrap">
+      <nav id="breadcrumb-bar" class="breadcrumb-bar" aria-label="Drill-down path"></nav>
       <svg id="diagram-svg" xmlns="http://www.w3.org/2000/svg">
         <defs>
           <marker id="arrow-default" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">

@@ -837,6 +837,8 @@ sliceClient
   .option("--no-lazy", "Exclude lazy MultiRoute sub-views")
   .option("--include-tests", "Include internal test harness routes/components (excluded by default)")
   .option("--exclude <items>", "Comma-separated routes or component names to hide (e.g. /404,NotFound)")
+  .option("--group-by <mode>", "Group nodes visually: shell (MultiRoute lazy views), category (C4 domain boxes), or none", "shell")
+  .option("--heatmap", "Color component cards by source weight (KB) for bundle audits")
   .option("--json", "Print machine-readable JSON graph")
   .action(async (options) => {
     await runWithVersionCheck(async () => {

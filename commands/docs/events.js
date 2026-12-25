@@ -747,8 +747,9 @@ ${GENERATED_MARKER}
         <span>Export</span>
       </button>
       <div id="export-menu" class="dropdown-menu">
-        <button type="button" data-export="svg">Download SVG</button>
+        <button type="button" data-export="copy-png">Copy PNG to clipboard</button>
         <button type="button" data-export="png">Download PNG (2×)</button>
+        <button type="button" data-export="svg">Download SVG</button>
         <button type="button" data-export="drawio">Download Draw.io (.drawio)</button>
         <button type="button" data-export="excalidraw">Download Excalidraw</button>
         <button type="button" data-export="mmd">Copy Mermaid (.mmd)</button>

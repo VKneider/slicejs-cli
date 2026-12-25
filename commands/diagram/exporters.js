@@ -57,6 +57,33 @@ function formatKbShort(bytes) {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+/**
+ * Computes bundle-weight heatmap tier & colors from a component's codeSize (bytes).
+ * Tiers: <5 KB (cool), 5-15 KB (moderate), 15-40 KB (warm), >=40 KB (heavy).
+ */
+export function heatmapColorsFor(codeSize, isDark = true) {
+  const bytes = Number(codeSize) || 0;
+  if (bytes <= 0) return null;
+  if (bytes >= 40 * 1024) {
+    return isDark
+      ? { tier: 'heavy', label: '>=40 KB', fill: '#3b1518', stroke: '#f87171', text: '#fecaca', badgeBg: '#991b1b', badgeText: '#fef2f2' }
+      : { tier: 'heavy', label: '>=40 KB', fill: '#fee2e2', stroke: '#dc2626', text: '#7f1d1d', badgeBg: '#dc2626', badgeText: '#ffffff' };
+  }
+  if (bytes >= 15 * 1024) {
+    return isDark
+      ? { tier: 'warm', label: '15–40 KB', fill: '#33220d', stroke: '#fbbf24', text: '#fde68a', badgeBg: '#92400e', badgeText: '#fef3c7' }
+      : { tier: 'warm', label: '15–40 KB', fill: '#fef3c7', stroke: '#d97706', text: '#78350f', badgeBg: '#d97706', badgeText: '#ffffff' };
+  }
+  if (bytes >= 5 * 1024) {
+    return isDark
+      ? { tier: 'medium', label: '5–15 KB', fill: '#0e2938', stroke: '#38bdf8', text: '#e0f2fe', badgeBg: '#0369a1', badgeText: '#f0f9ff' }
+      : { tier: 'medium', label: '5–15 KB', fill: '#e0f2fe', stroke: '#0284c7', text: '#0c4a6e', badgeBg: '#0284c7', badgeText: '#ffffff' };
+  }
+  return isDark
+    ? { tier: 'light', label: '<5 KB', fill: '#0c2620', stroke: '#34d399', text: '#d1fae5', badgeBg: '#065f46', badgeText: '#ecfdf5' }
+    : { tier: 'light', label: '<5 KB', fill: '#dcfce7', stroke: '#16a34a', text: '#14532d', badgeBg: '#16a34a', badgeText: '#ffffff' };
+}
+
 function truncateLabel(text, maxChars) {
   const s = String(text ?? '');
   return s.length > maxChars ? `${s.slice(0, Math.max(1, maxChars - 1))}…` : s;
@@ -572,6 +599,8 @@ export function exportStandaloneSvg(layout, preset, meta = {}) {
   const isSketch = Boolean(activePreset.sketch);
   const isBlueprint = activePreset.id === 'blueprint-cad';
   const hasShadow = Boolean(activePreset.shadow);
+  const heatmapOn = Boolean(meta.heatmap);
+  const isDarkTheme = activePreset.theme === 'dark';
 
   // Unique arrow marker per color used in edges
   const usedColors = new Map();
@@ -621,6 +650,7 @@ export function exportStandaloneSvg(layout, preset, meta = {}) {
     `<text x="${g.x + 10}" y="${g.y + 17}" font-family='${activePreset.monoFont}' font-size="10.5" font-weight="600" fill="${c.shell.stroke}">${escapeXml(g.label)}</text>`
   )).join('\n    ');
 
+  const edgeLabelsSvg = [];
   const edgesSvg = layout.edges.map((e) => {
     const color = edgeColorFor(activePreset, e);
     const dash = isDashedEdge(e) ? ' stroke-dasharray="5 4"' : '';
@@ -628,22 +658,24 @@ export function exportStandaloneSvg(layout, preset, meta = {}) {
     const pathD = isSketch && Array.isArray(e.points) && e.points.length >= 2
       ? sketchPolylinePath(e.points, e.id)
       : e.svgPath;
-    let lbl = '';
     const text = e.isCycle ? 'cycle' : (!isMinimal ? (e.label || '') : '');
     if (text && e.labelPos) {
       const short = truncateLabel(text, 24);
       const lw = Math.max(36, short.length * 6.2 + 12);
-      lbl = `<rect x="${e.labelPos.x - lw / 2}" y="${e.labelPos.y - 9}" width="${lw}" height="18" rx="4" fill="${c.surface}" stroke="${c.border}" stroke-width="1" />` +
-        `<text x="${e.labelPos.x}" y="${e.labelPos.y + 3.5}" text-anchor="middle" font-family='${activePreset.monoFont}' font-size="10" fill="${c.textMuted}">${escapeXml(short)}</text>`;
+      edgeLabelsSvg.push(
+        `<rect x="${e.labelPos.x - lw / 2}" y="${e.labelPos.y - 9}" width="${lw}" height="18" rx="4" fill="${c.surface}" stroke="${c.border}" stroke-width="1" />` +
+        `<text x="${e.labelPos.x}" y="${e.labelPos.y + 3.5}" text-anchor="middle" font-family='${activePreset.monoFont}' font-size="10" fill="${c.textMuted}">${escapeXml(short)}</text>`
+      );
     }
-    return `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dash} marker-end="${markerIdFor(color)}" />${lbl}`;
+    return `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dash} marker-end="${markerIdFor(color)}" />`;
   }).join('\n    ');
 
   const nodesSvg = layout.nodes.map((n) => {
-    const nc = nodeColorsFor(activePreset, n.kind);
     const isPill = n.kind === 'route' || n.kind === 'event';
+    const heat = heatmapOn && !isPill && n.kind !== 'dynamic' ? heatmapColorsFor(n.codeSize, isDarkTheme) : null;
+    const nc = heat || nodeColorsFor(activePreset, n.kind);
     const rx = isPill ? n.height / 2 : activePreset.cornerRadius;
-    const sw = isPill ? 1.8 : (isSketch ? 1.5 : (isMinimal ? 1.1 : 1.4));
+    const sw = isPill ? 1.8 : (heat ? 1.8 : (isSketch ? 1.5 : (isMinimal ? 1.1 : 1.4)));
     const dash = nc.dashed && !isMinimal ? ' stroke-dasharray="6 3"' : (n.kind === 'dynamic' ? ' stroke-dasharray="4 3"' : '');
     const accent = !isPill && !isMinimal && !isSketch
       ? `<rect x="${n.x + 6}" y="${n.y + 8}" width="4" height="${n.height - 16}" rx="2" fill="${nc.stroke}" />`
@@ -651,14 +683,24 @@ export function exportStandaloneSvg(layout, preset, meta = {}) {
     const innerFrame = !isMinimal && !isSketch && nc.double
       ? `<rect x="${n.x + 3.5}" y="${n.y + 3.5}" width="${n.width - 7}" height="${n.height - 7}" rx="${Math.max(2, rx - 2)}" fill="none" stroke="${nc.stroke}" stroke-opacity="0.4" stroke-width="1" />`
       : '';
+    const heatBadge = heat && n.codeSize > 0
+      ? (() => {
+          const kbTxt = formatKbShort(n.codeSize);
+          const bw = Math.max(40, kbTxt.length * 6.2 + 10);
+          const bx = n.x + n.width - bw - 6;
+          const by = n.y + 6;
+          return `<rect x="${bx}" y="${by}" width="${bw}" height="15" rx="7.5" fill="${heat.badgeBg}" />` +
+            `<text x="${bx + bw / 2}" y="${by + 10.5}" text-anchor="middle" font-family='${activePreset.monoFont}' font-size="9" font-weight="700" fill="${heat.badgeText}">${escapeXml(kbTxt)}</text>`;
+        })()
+      : '';
     const textX = isPill ? n.x + n.width / 2 : (isMinimal || isSketch ? n.x + 14 : n.x + 18);
     const anchor = isPill ? 'middle' : 'start';
     const titleY = isPill ? n.y + n.height / 2 + 4.5 : n.y + 24;
     const titleFont = isPill ? activePreset.monoFont : activePreset.fontFamily;
-    const maxTitleChars = Math.max(12, Math.floor((n.width - 28) / 7.4));
+    const maxTitleChars = Math.max(10, Math.floor((n.width - (heatBadge ? 72 : 28)) / 7.4));
     const maxSubChars = Math.max(16, Math.floor((n.width - 26) / 6.0));
     const titleStr = truncateLabel(n.label, maxTitleChars);
-    const sizeTxt = !isMinimal && !isSketch && n.codeSize > 0 ? ` · ${formatKbShort(n.codeSize)}` : '';
+    const sizeTxt = !isMinimal && !isSketch && !heat && n.codeSize > 0 ? ` · ${formatKbShort(n.codeSize)}` : '';
     const subStr = n.sublabel ? truncateLabel(`${n.sublabel}${sizeTxt}`, maxSubChars) : '';
     const sub = !isPill && subStr
       ? `<text x="${textX}" y="${n.y + 42}" font-family='${isMinimal || isSketch ? activePreset.fontFamily : activePreset.monoFont}' font-size="10" fill="${c.textMuted}">${escapeXml(subStr)}</text>`
@@ -671,7 +713,7 @@ export function exportStandaloneSvg(layout, preset, meta = {}) {
       : `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" fill="${nc.fill}" stroke="${nc.stroke}" stroke-width="${sw}"${dash}${filterAttr} />`;
 
     return `<g>` +
-      `${boxMarkup}${accent}${innerFrame}` +
+      `${boxMarkup}${accent}${innerFrame}${heatBadge}` +
       `<text x="${textX}" y="${titleY}" text-anchor="${anchor}" font-family='${titleFont}' font-size="12.5" font-weight="600" fill="${nc.text}">${escapeXml(titleStr)}</text>` +
       `${sub}</g>`;
   }).join('\n    ');
@@ -680,17 +722,31 @@ export function exportStandaloneSvg(layout, preset, meta = {}) {
   if (showLegend) {
     const fy = h - footerH + 14;
     let lx = 22;
-    const items = legendDefs.map((item) => {
-      const nc = nodeColorsFor(activePreset, item.kind);
-      const swRx = item.pill ? 6 : Math.min(3, activePreset.cornerRadius);
-      const dash = item.dashed ? ' stroke-dasharray="3 2"' : '';
-      const out = `<g transform="translate(${lx}, ${fy})">` +
-        `<rect x="0" y="0" width="12" height="12" rx="${swRx}" fill="${nc.fill}" stroke="${nc.stroke}" stroke-width="1.5"${dash} />` +
-        `<text x="18" y="9.5" font-family='${activePreset.fontFamily}' font-size="11" fill="${c.textMuted}">${escapeXml(item.label)}</text>` +
-        `</g>`;
-      lx += 34 + item.label.length * 6.5;
-      return out;
-    });
+    const items = heatmapOn
+      ? [
+          { label: '< 5 KB', nc: heatmapColorsFor(1024, isDarkTheme) },
+          { label: '5–15 KB', nc: heatmapColorsFor(8 * 1024, isDarkTheme) },
+          { label: '15–40 KB', nc: heatmapColorsFor(20 * 1024, isDarkTheme) },
+          { label: '>= 40 KB', nc: heatmapColorsFor(50 * 1024, isDarkTheme) }
+        ].map((item) => {
+          const out = `<g transform="translate(${lx}, ${fy})">` +
+            `<rect x="0" y="0" width="12" height="12" rx="3" fill="${item.nc.fill}" stroke="${item.nc.stroke}" stroke-width="1.6" />` +
+            `<text x="18" y="9.5" font-family='${activePreset.monoFont}' font-size="10.5" fill="${c.textMuted}">${escapeXml(item.label)}</text>` +
+            `</g>`;
+          lx += 36 + item.label.length * 6.5;
+          return out;
+        })
+      : legendDefs.map((item) => {
+          const nc = nodeColorsFor(activePreset, item.kind);
+          const swRx = item.pill ? 6 : Math.min(3, activePreset.cornerRadius);
+          const dash = item.dashed ? ' stroke-dasharray="3 2"' : '';
+          const out = `<g transform="translate(${lx}, ${fy})">` +
+            `<rect x="0" y="0" width="12" height="12" rx="${swRx}" fill="${nc.fill}" stroke="${nc.stroke}" stroke-width="1.5"${dash} />` +
+            `<text x="18" y="9.5" font-family='${activePreset.fontFamily}' font-size="11" fill="${c.textMuted}">${escapeXml(item.label)}</text>` +
+            `</g>`;
+          lx += 34 + item.label.length * 6.5;
+          return out;
+        });
     footerSvg = `<g>` +
       `<line x1="22" y1="${h - footerH + 2}" x2="${w - 22}" y2="${h - footerH + 2}" stroke="${c.border}" stroke-opacity="0.45" stroke-width="1" />` +
       items.join('') +
@@ -712,6 +768,7 @@ export function exportStandaloneSvg(layout, preset, meta = {}) {
     ${groupsSvg}
     ${edgesSvg}
     ${nodesSvg}
+    ${edgeLabelsSvg.join('\n    ')}
   </g>
   ${footerSvg}
 </svg>

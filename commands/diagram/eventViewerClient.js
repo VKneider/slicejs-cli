@@ -653,7 +653,7 @@
     if (type === 'svg') {
       downloadBlob(new Blob([exportStandaloneSvg(currentLayout, activePreset, exportMeta)], { type: 'image/svg+xml;charset=utf-8' }), baseName + '.svg');
       showToast('SVG downloaded (' + activePreset.label + ')');
-    } else if (type === 'png') {
+    } else if (type === 'png' || type === 'copy-png') {
       const svgStr = exportStandaloneSvg(currentLayout, activePreset, exportMeta);
       const img = new Image();
       const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
@@ -669,7 +669,18 @@
         ctx.scale(scale, scale);
         ctx.drawImage(img, 0, 0);
         URL.revokeObjectURL(url);
-        canvas.toBlob((blob) => { if (blob) downloadBlob(blob, baseName + '.png'); showToast('PNG downloaded (' + activePreset.label + ')'); }, 'image/png');
+        canvas.toBlob(async (blob) => {
+          if (!blob) return;
+          if (type === 'copy-png' && navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+            try {
+              await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+              showToast('PNG copied to clipboard (' + activePreset.label + ')');
+              return;
+            } catch { /* fall back to download */ }
+          }
+          downloadBlob(blob, baseName + '.png');
+          showToast(type === 'copy-png' ? 'Clipboard unavailable — PNG downloaded' : 'PNG downloaded (' + activePreset.label + ')');
+        }, 'image/png');
       };
       img.src = url;
     } else if (type === 'drawio') {

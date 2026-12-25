@@ -727,6 +727,21 @@ test('filterGraph excludes internal test harness routes by default, supports inc
       theme: 'light'
     });
     assert.match(lightEngSvg, /fill="#f6fafc"/, 'light theme override should export light Porcelain Mist background');
+
+    // Hiding Visual prunes dangling /404 route whose only target (NotFound) was hidden
+    const noVisual = filterGraph(graph, { hideVisual: true });
+    assert.equal(noVisual.nodes.some((n) => n.id === 'NotFound'), false);
+    assert.equal(noVisual.nodes.some((n) => n.id === 'route:/404'), false, 'dangling /404 route should be pruned when its target is filtered out');
+
+    // Heatmap mode adds KB weight legend & colored badges
+    const weightedNodes = excluded.nodes.map((n) => n.kind === 'component' ? { ...n, codeSize: 48 * 1024 } : n);
+    const heatLayout = computeLayout({ nodes: weightedNodes, edges: excluded.edges }, { direction: 'TD' });
+    const heatSvg = exportStandaloneSvg(heatLayout, getDiagramPreset('slice-engineering'), {
+      title: 'Test App',
+      heatmap: true
+    });
+    assert.match(heatSvg, /&gt;= 40 KB/);
+    assert.match(heatSvg, /48\.0 KB/);
   } finally {
     await cleanupTestProject(root);
   }

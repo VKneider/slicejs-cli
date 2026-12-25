@@ -735,6 +735,15 @@ export function filterGraph(graph, options = {}) {
       }
     }
 
+    // Prune route pills whose original target(s) were all filtered out (e.g. /404 -> NotFound when Visual is hidden)
+    for (const r of graph.routes) {
+      if (!includedNodes.has(r.id)) continue;
+      const origOut = outMap.get(r.id) || [];
+      if (origOut.length === 0) continue;
+      const hasVisibleOut = origOut.some((e) => includedEdgeIds.has(e.id) && includedNodes.has(e.to));
+      if (!hasVisibleOut) includedNodes.delete(r.id);
+    }
+
     // If depth is Infinity and graph had disconnected components with edges (cycles/orphans),
     // include remaining allowed nodes when no routes exist so the graph isn't blank.
     if (graph.routes.length === 0) {

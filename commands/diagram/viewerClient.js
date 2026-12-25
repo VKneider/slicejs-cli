@@ -29,10 +29,12 @@
     hideServices: PAYLOAD.initial.hideServices,
     hideVisual: PAYLOAD.initial.hideVisual,
     includeLazy: PAYLOAD.initial.includeLazy,
-    groupShells: PAYLOAD.initial.groupShells,
+    groupBy: PAYLOAD.initial.groupBy || 'shell',
+    heatmap: Boolean(PAYLOAD.initial.heatmap),
     showInternal: Boolean(PAYLOAD.initial.includeInternal),
     hiddenIds: new Set(Array.isArray(PAYLOAD.initial.exclude) ? PAYLOAD.initial.exclude : []),
     collapsed: new Set(),
+    drillHistory: [],
     selectedId: null,
     hoveredId: null,
     showHealthDrawer: false,
@@ -48,12 +50,16 @@
     scopeSelect: document.getElementById('scope-select'),
     searchInput: document.getElementById('search-input'),
     searchDropdown: document.getElementById('search-dropdown'),
-    btnServices: document.getElementById('btn-services'),
-    btnVisual: document.getElementById('btn-visual'),
-    btnLazy: document.getElementById('btn-lazy'),
-    btnGroups: document.getElementById('btn-groups'),
-    btnTests: document.getElementById('btn-tests'),
+    btnFilters: document.getElementById('btn-filters'),
+    filterPopover: document.getElementById('filter-popover'),
+    chkServices: document.getElementById('chk-services'),
+    chkVisual: document.getElementById('chk-visual'),
+    chkLazy: document.getElementById('chk-lazy'),
+    rowTests: document.getElementById('row-tests'),
+    chkTests: document.getElementById('chk-tests'),
+    groupSelect: document.getElementById('group-select'),
     depthSelect: document.getElementById('depth-select'),
+    chkHeatmap: document.getElementById('chk-heatmap'),
     dirTd: document.getElementById('dir-td'),
     dirLr: document.getElementById('dir-lr'),
     presetSelect: document.getElementById('preset-select'),
@@ -65,12 +71,14 @@
     btnExport: document.getElementById('btn-export'),
     exportMenu: document.getElementById('export-menu'),
     liveCounts: document.getElementById('live-counts'),
+    breadcrumbBar: document.getElementById('breadcrumb-bar'),
     canvasWrap: document.getElementById('canvas-wrap'),
     svg: document.getElementById('diagram-svg'),
     viewport: document.getElementById('viewport'),
     layerGroups: document.getElementById('layer-groups'),
     layerEdges: document.getElementById('layer-edges'),
     layerNodes: document.getElementById('layer-nodes'),
+    layerOverlays: document.getElementById('layer-overlays'),
     emptyState: document.getElementById('empty-state'),
     zoomPct: document.getElementById('zoom-pct'),
     minimap: document.getElementById('minimap'),
@@ -140,7 +148,13 @@
     if (params.has('services')) state.hideServices = params.get('services') === '0';
     if (params.has('visual')) state.hideVisual = params.get('visual') === '0';
     if (params.has('lazy')) state.includeLazy = params.get('lazy') !== '0';
-    if (params.has('groups')) state.groupShells = params.get('groups') !== '0';
+    if (params.has('groupBy')) {
+      const gb = params.get('groupBy');
+      if (gb === 'none' || gb === 'shell' || gb === 'category') state.groupBy = gb;
+    } else if (params.has('groups')) {
+      state.groupBy = params.get('groups') === '0' ? 'none' : 'shell';
+    }
+    if (params.has('heatmap')) state.heatmap = params.get('heatmap') === '1';
     if (params.has('tests')) state.showInternal = params.get('tests') === '1';
     if (params.has('hide')) {
       state.hiddenIds = new Set(params.get('hide').split(',').map((s) => s.trim()).filter(Boolean));
@@ -165,7 +179,8 @@
     if (state.hideServices) params.set('services', '0');
     if (state.hideVisual) params.set('visual', '0');
     if (!state.includeLazy) params.set('lazy', '0');
-    if (!state.groupShells) params.set('groups', '0');
+    if (state.groupBy !== 'shell') params.set('groupBy', state.groupBy);
+    if (state.heatmap) params.set('heatmap', '1');
     if (state.showInternal) params.set('tests', '1');
     if (state.hiddenIds.size > 0) params.set('hide', [...state.hiddenIds].join(','));
     if (state.depth > 0) params.set('depth', String(state.depth));
@@ -214,20 +229,35 @@
     else if (state.mode === 'component' && state.component) el.scopeSelect.value = 'comp:' + state.component;
     else el.scopeSelect.value = 'all';
 
-    el.btnServices.classList.toggle('active', !state.hideServices);
-    el.btnVisual.classList.toggle('active', !state.hideVisual);
-    el.btnLazy.classList.toggle('active', state.includeLazy);
-    el.btnGroups.classList.toggle('active', state.groupShells);
-    if (el.btnTests) {
+    if (el.chkServices) el.chkServices.checked = !state.hideServices;
+    if (el.chkVisual) el.chkVisual.checked = !state.hideVisual;
+    if (el.chkLazy) el.chkLazy.checked = state.includeLazy;
+    if (el.rowTests && el.chkTests) {
       const hasInternal = (FULL_GRAPH.meta.internalCount || 0) > 0;
-      el.btnTests.style.display = hasInternal ? '' : 'none';
-      el.btnTests.classList.toggle('active', state.showInternal);
+      el.rowTests.style.display = hasInternal ? '' : 'none';
+      el.chkTests.checked = state.showInternal;
     }
+    if (el.groupSelect) el.groupSelect.value = state.groupBy;
+    if (el.depthSelect) el.depthSelect.value = String(state.depth || 0);
+    if (el.chkHeatmap) el.chkHeatmap.checked = state.heatmap;
+
+    let activeFilterCount = 0;
+    if (state.hideServices) activeFilterCount++;
+    if (state.hideVisual) activeFilterCount++;
+    if (!state.includeLazy) activeFilterCount++;
+    if (state.showInternal) activeFilterCount++;
+    if (state.groupBy !== 'shell') activeFilterCount++;
+    if (state.depth > 0) activeFilterCount++;
+    if (state.heatmap) activeFilterCount++;
+    if (el.btnFilters) {
+      el.btnFilters.classList.toggle('active', activeFilterCount > 0);
+      el.btnFilters.innerHTML = activeFilterCount > 0 ? ('<span>Filters · ' + activeFilterCount + '</span>') : '<span>Filters</span>';
+    }
+
     if (el.btnHidden) {
       el.btnHidden.style.display = state.hiddenIds.size > 0 ? '' : 'none';
       el.btnHidden.textContent = 'Hidden (' + state.hiddenIds.size + ')';
     }
-    el.depthSelect.value = String(state.depth || 0);
     el.dirTd.classList.toggle('active', state.direction === 'TD');
     el.dirLr.classList.toggle('active', state.direction === 'LR');
     if (el.presetSelect) el.presetSelect.value = state.preset;
@@ -244,6 +274,73 @@
       el.btnHealth.classList.toggle('danger', FULL_GRAPH.meta.cycleCount > 0);
       el.btnHealth.classList.toggle('warn', FULL_GRAPH.meta.cycleCount === 0 && issueCount > 0);
     }
+
+    renderBreadcrumb();
+  }
+
+  function currentScopeLabel() {
+    if (state.mode === 'view' && state.view) return state.view;
+    if (state.mode === 'component' && state.component) return state.component;
+    return 'All';
+  }
+
+  function renderBreadcrumb() {
+    if (!el.breadcrumbBar) return;
+    if (state.mode === 'all' && state.drillHistory.length === 0) {
+      el.breadcrumbBar.classList.remove('show');
+      el.breadcrumbBar.innerHTML = '';
+      return;
+    }
+    const crumbs = [{ label: 'All', idx: -1 }];
+    state.drillHistory.forEach((entry, idx) => {
+      crumbs.push({ label: entry.label, idx });
+    });
+    const curLabel = currentScopeLabel();
+    if (crumbs[crumbs.length - 1]?.label !== curLabel) {
+      crumbs.push({ label: curLabel, idx: state.drillHistory.length, current: true });
+    } else if (crumbs.length > 0) {
+      crumbs[crumbs.length - 1].current = true;
+    }
+    el.breadcrumbBar.innerHTML = crumbs.map((c, i) => (
+      (i > 0 ? '<span class="crumb-sep">/</span>' : '') +
+      '<button type="button" class="crumb-btn' + (c.current ? ' current' : '') + '" data-crumb-idx="' + c.idx + '">' + esc(c.label) + '</button>'
+    )).join('');
+    el.breadcrumbBar.classList.add('show');
+  }
+
+  function drillIntoNode(nodeId) {
+    const node = NODE_BY_ID.get(nodeId);
+    if (!node || node.kind === 'dynamic') return;
+    if (state.mode !== 'all') {
+      const prevLabel = currentScopeLabel();
+      const last = state.drillHistory[state.drillHistory.length - 1];
+      if (!last || last.label !== prevLabel) {
+        state.drillHistory.push({
+          mode: state.mode,
+          view: state.view,
+          component: state.component,
+          componentDirection: state.componentDirection,
+          label: prevLabel
+        });
+      }
+    }
+    state.showHealthDrawer = false;
+    state.showHiddenDrawer = false;
+    state.collapsed.clear();
+    if (node.kind === 'route') {
+      state.mode = 'view';
+      state.view = node.name;
+      state.component = '';
+      state.selectedId = null;
+    } else {
+      state.mode = 'component';
+      state.component = node.id;
+      state.componentDirection = 'downstream';
+      state.view = '';
+      state.selectedId = node.id;
+    }
+    showToast('Focused: ' + node.label);
+    rebuildAndRender(true);
   }
 
   function isNodeManuallyHidden(node) {
@@ -362,6 +459,15 @@
           }
         }
       }
+      // Prune route pills whose original target(s) were all filtered out (e.g. /404 -> NotFound when Visual is off)
+      for (const r of FULL_GRAPH.routes) {
+        if (!includedNodes.has(r.id)) continue;
+        const origOut = OUT_ALL.get(r.id) || [];
+        if (origOut.length === 0) continue;
+        const hasVisibleOut = origOut.some((e) => includedEdgeIds.has(e.id) && includedNodes.has(e.to));
+        if (!hasVisibleOut) includedNodes.delete(r.id);
+      }
+
       if (FULL_GRAPH.routes.length === 0) {
         for (const n of FULL_GRAPH.nodes) { if (allowed(n)) includedNodes.add(n.id); }
         for (const e of FULL_GRAPH.edges) {
@@ -372,7 +478,7 @@
     }
 
     const lazyOwner = new Map();
-    if (state.groupShells) {
+    if (state.groupBy === 'shell') {
       for (const e of FULL_GRAPH.edges) {
         if (e.kind === 'lazy-route' && includedEdgeIds.has(e.id) && !lazyOwner.has(e.to)) {
           lazyOwner.set(e.to, e.from);
@@ -388,10 +494,23 @@
           return allowed(NODE_BY_ID.get(e.to));
         }).length;
         const owner = lazyOwner.get(n.id);
+        let groupId;
+        let groupLabel;
+        let groupKind;
+        if (state.groupBy === 'shell' && owner) {
+          groupId = 'shell:' + owner;
+          groupLabel = owner + ' lazy views';
+          groupKind = 'shell';
+        } else if (state.groupBy === 'category' && n.kind !== 'route' && n.kind !== 'dynamic' && n.category) {
+          groupId = 'cat:' + n.category;
+          groupLabel = n.category;
+          groupKind = 'category';
+        }
         return {
           ...n,
-          groupId: owner ? 'shell:' + owner : undefined,
-          groupLabel: owner ? owner + ' lazy views' : undefined,
+          groupId,
+          groupLabel,
+          groupKind,
           canCollapse: n.kind !== 'route' && visibleOutCount > 0,
           isCollapsed: state.collapsed.has(n.id),
           childCount: visibleOutCount
@@ -431,6 +550,7 @@
     el.layerGroups.innerHTML = '';
     el.layerEdges.innerHTML = '';
     el.layerNodes.innerHTML = '';
+    if (el.layerOverlays) el.layerOverlays.innerHTML = '';
 
     const compCount = currentLayout.nodes.filter((n) => n.kind !== 'route' && n.kind !== 'dynamic').length;
     el.liveCounts.textContent = compCount + ' components · ' + currentLayout.edges.length + ' edges';
@@ -446,53 +566,64 @@
 
     const activePresetObj = getActivePresetObj();
     const isSketch = Boolean(activePresetObj?.sketch);
+    const isDarkTheme = state.theme === 'dark';
 
+    const edgeLabelsHtml = [];
     const edgesHtml = currentLayout.edges.map((e) => {
       const cls = 'edge-path kind-' + e.kind + (e.isCycle ? ' is-cycle' : '');
       const pathD = isSketch && Array.isArray(e.points) && e.points.length >= 2
         ? sketchPolylinePath(e.points, e.id)
         : e.svgPath;
       const labelText = e.isCycle ? 'cycle' : (e.label || '');
-      let labelSvg = '';
       if (labelText && e.labelPos) {
         const short = truncate(labelText, 24);
         const w = Math.max(36, short.length * 6.2 + 12);
         const lx = e.labelPos.x - w / 2;
         const ly = e.labelPos.y - 9;
-        labelSvg =
-          '<g class="edge-label-group">' +
+        edgeLabelsHtml.push(
+          '<g class="edge-label-group" data-edge-id="' + esc(e.id) + '">' +
             '<rect class="edge-label-bg" x="' + lx + '" y="' + ly + '" width="' + w + '" height="18" rx="4" />' +
             '<text class="edge-label-text" x="' + e.labelPos.x + '" y="' + (e.labelPos.y + 3.5) + '" text-anchor="middle">' + esc(short) + '</text>' +
-          '</g>';
+          '</g>'
+        );
       }
       return (
         '<g class="edge-group" data-edge-id="' + esc(e.id) + '" data-from="' + esc(e.from) + '" data-to="' + esc(e.to) + '">' +
           '<path class="' + cls + '" d="' + pathD + '" marker-end="' + markerForEdge(e, null) + '" />' +
-          labelSvg +
         '</g>'
       );
     }).join('');
     el.layerEdges.innerHTML = edgesHtml;
+    if (el.layerOverlays) el.layerOverlays.innerHTML = edgeLabelsHtml.join('');
 
     const isMinimal = state.style === 'minimal';
     const nodesHtml = currentLayout.nodes.map((n) => {
       const rx = n.kind === 'route' ? n.height / 2 : (activePresetObj?.cornerRadius ?? (isMinimal ? 10 : 7));
-      const accent = accentColorForKind(n.kind);
-      const maxTitleChars = Math.max(12, Math.floor((n.width - (!isMinimal && n.isShared ? 56 : 30)) / 7.3));
+      const heat = state.heatmap && n.kind !== 'route' && n.kind !== 'dynamic' ? heatmapColorsFor(n.codeSize, isDarkTheme) : null;
+      const accent = heat ? heat.stroke : accentColorForKind(n.kind);
+      const maxTitleChars = Math.max(10, Math.floor((n.width - (heat ? 72 : (!isMinimal && n.isShared ? 56 : 30))) / 7.3));
       const maxSubChars = Math.max(16, Math.floor((n.width - 28) / 5.8));
       const titleText = truncate(n.label, maxTitleChars);
       const subBits = [n.sublabel];
-      if (!isMinimal && !isSketch && n.codeSize > 0) subBits.push(fmtKb(n.codeSize));
+      if (!isMinimal && !isSketch && !heat && n.codeSize > 0) subBits.push(fmtKb(n.codeSize));
       const subText = truncate(subBits.filter(Boolean).join(' · '), maxSubChars);
 
       let extraSvg = '';
       if (n.kind !== 'route' && !isSketch) {
         extraSvg += '<rect class="node-accent" x="' + (n.x + 6) + '" y="' + (n.y + 8) + '" width="4" height="' + (n.height - 16) + '" fill="' + accent + '" />';
       }
-      if (n.kind === 'service' && !isSketch) {
+      if (n.kind === 'service' && !isSketch && !heat) {
         extraSvg += '<rect class="node-inner-frame" x="' + (n.x + 3.5) + '" y="' + (n.y + 3.5) + '" width="' + (n.width - 7) + '" height="' + (n.height - 7) + '" rx="6" fill="none" stroke="var(--c-service)" stroke-opacity="0.35" stroke-width="1" />';
       }
-      if (n.isShared && n.kind !== 'route') {
+      if (heat && n.codeSize > 0) {
+        const kbTxt = fmtKb(n.codeSize);
+        const bw = Math.max(40, kbTxt.length * 6.2 + 10);
+        const bx = n.x + n.width - bw - 6;
+        const by = n.y + 6;
+        extraSvg +=
+          '<rect x="' + bx + '" y="' + by + '" width="' + bw + '" height="15" rx="7.5" fill="' + heat.badgeBg + '" />' +
+          '<text x="' + (bx + bw / 2) + '" y="' + (by + 10.5) + '" text-anchor="middle" font-family="var(--font-mono)" font-size="9" font-weight="700" fill="' + heat.badgeText + '">' + esc(kbTxt) + '</text>';
+      } else if (n.isShared && n.kind !== 'route') {
         const bx = n.x + n.width - 34;
         const by = n.y + 7;
         extraSvg +=
@@ -514,17 +645,19 @@
       const anchor = n.kind === 'route' ? 'middle' : 'start';
       const titleY = n.kind === 'route' ? n.y + n.height / 2 + 4.5 : n.y + 24;
       const collapsedClass = n.isCollapsed ? ' is-collapsed' : '';
+      const heatBoxStyle = heat ? (' style="fill:' + heat.fill + ';stroke:' + heat.stroke + ';stroke-width:1.8"') : '';
+      const heatTitleStyle = heat ? (' style="fill:' + heat.text + '"') : '';
       const boxSvg = isSketch && n.kind !== 'route'
-        ? '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '" style="stroke:none" />' +
+        ? '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '" style="' + (heat ? 'fill:' + heat.fill + ';' : '') + 'stroke:none" />' +
           '<path class="node-sketch-stroke" d="' + sketchRectStrokePath(n.x, n.y, n.width, n.height, n.id, 2) + '" stroke="' + accent + '" stroke-width="1.5" />'
-        : '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '" />';
+        : '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '"' + heatBoxStyle + ' />';
 
       return (
         '<g class="node-group kind-' + n.kind + collapsedClass + '" data-node-id="' + esc(n.id) + '">' +
-          '<title>' + esc(n.label + (n.file ? ' (' + n.file + ')' : '') + ' · Shift+Click to hide') + '</title>' +
+          '<title>' + esc(n.label + (n.file ? ' (' + n.file + ')' : '') + ' · Double-click to focus · Shift+Click to hide') + '</title>' +
           boxSvg +
           extraSvg +
-          '<text class="node-title" x="' + textX + '" y="' + titleY + '" text-anchor="' + anchor + '">' + esc(titleText) + '</text>' +
+          '<text class="node-title" x="' + textX + '" y="' + titleY + '" text-anchor="' + anchor + '"' + heatTitleStyle + '>' + esc(titleText) + '</text>' +
           (n.kind === 'route' ? '' : '<text class="node-sub" x="' + textX + '" y="' + (n.y + 42) + '">' + esc(subText) + '</text>') +
         '</g>'
       );
@@ -579,6 +712,7 @@
     const focusId = state.hoveredId || state.selectedId;
     const nodeEls = el.layerNodes.querySelectorAll('.node-group');
     const edgeEls = el.layerEdges.querySelectorAll('.edge-group');
+    const labelEls = el.layerOverlays ? el.layerOverlays.querySelectorAll('.edge-label-group') : [];
     const edgeById = new Map(currentLayout.edges.map((e) => [e.id, e]));
 
     if (!focusId || !currentLayout.nodes.some((n) => n.id === focusId)) {
@@ -588,6 +722,7 @@
         const e = edgeById.get(g.dataset.edgeId);
         if (e) g.querySelector('path')?.setAttribute('marker-end', markerForEdge(e, null));
       });
+      labelEls.forEach((g) => g.classList.remove('is-upstream', 'is-downstream', 'is-dimmed'));
       return;
     }
 
@@ -613,6 +748,14 @@
         const role = isDown ? 'downstream' : (isUp ? 'upstream' : null);
         g.querySelector('path')?.setAttribute('marker-end', markerForEdge(e, role));
       }
+    });
+    labelEls.forEach((g) => {
+      const eid = g.dataset.edgeId;
+      const isUp = upEdges.has(eid);
+      const isDown = downEdges.has(eid);
+      g.classList.toggle('is-upstream', isUp && !isDown);
+      g.classList.toggle('is-downstream', isDown);
+      g.classList.toggle('is-dimmed', !isUp && !isDown);
     });
   }
 
@@ -939,6 +1082,8 @@
   el.scopeSelect.addEventListener('change', () => {
     const val = el.scopeSelect.value;
     state.showHealthDrawer = false;
+    state.showHiddenDrawer = false;
+    state.drillHistory = [];
     state.collapsed.clear();
     if (val === 'all') {
       state.mode = 'all'; state.view = ''; state.component = '';
@@ -951,14 +1096,46 @@
     rebuildAndRender(true);
   });
 
-  el.btnServices.addEventListener('click', () => { state.hideServices = !state.hideServices; rebuildAndRender(true); });
-  el.btnVisual.addEventListener('click', () => { state.hideVisual = !state.hideVisual; rebuildAndRender(true); });
-  el.btnLazy.addEventListener('click', () => { state.includeLazy = !state.includeLazy; rebuildAndRender(true); });
-  el.btnGroups.addEventListener('click', () => { state.groupShells = !state.groupShells; rebuildAndRender(false); });
-  if (el.btnTests) {
-    el.btnTests.addEventListener('click', () => {
-      state.showInternal = !state.showInternal;
+  if (el.btnFilters && el.filterPopover) {
+    el.btnFilters.addEventListener('click', (e) => {
+      e.stopPropagation();
+      el.exportMenu.classList.remove('open');
+      el.filterPopover.classList.toggle('open');
+    });
+    el.filterPopover.addEventListener('click', (e) => e.stopPropagation());
+    document.addEventListener('click', () => el.filterPopover.classList.remove('open'));
+  }
+  if (el.chkServices) el.chkServices.addEventListener('change', () => { state.hideServices = !el.chkServices.checked; rebuildAndRender(true); });
+  if (el.chkVisual) el.chkVisual.addEventListener('change', () => { state.hideVisual = !el.chkVisual.checked; rebuildAndRender(true); });
+  if (el.chkLazy) el.chkLazy.addEventListener('change', () => { state.includeLazy = el.chkLazy.checked; rebuildAndRender(true); });
+  if (el.chkTests) {
+    el.chkTests.addEventListener('change', () => {
+      state.showInternal = el.chkTests.checked;
       populateScopeSelect();
+      rebuildAndRender(true);
+    });
+  }
+  if (el.groupSelect) el.groupSelect.addEventListener('change', () => { state.groupBy = el.groupSelect.value; rebuildAndRender(true); });
+  if (el.chkHeatmap) el.chkHeatmap.addEventListener('change', () => { state.heatmap = el.chkHeatmap.checked; rebuildAndRender(false); });
+
+  if (el.breadcrumbBar) {
+    el.breadcrumbBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-crumb-idx]');
+      if (!btn || btn.classList.contains('current')) return;
+      const idx = Number(btn.dataset.crumbIdx);
+      state.collapsed.clear();
+      if (idx < 0) {
+        state.mode = 'all'; state.view = ''; state.component = ''; state.drillHistory = []; state.selectedId = null;
+      } else {
+        const target = state.drillHistory[idx];
+        if (!target) return;
+        state.mode = target.mode;
+        state.view = target.view;
+        state.component = target.component;
+        state.componentDirection = target.componentDirection;
+        state.drillHistory = state.drillHistory.slice(0, idx);
+        state.selectedId = target.mode === 'component' ? target.component : null;
+      }
       rebuildAndRender(true);
     });
   }
@@ -985,6 +1162,8 @@
     if (state.hideServices) parts.push('Services: off');
     if (state.hideVisual) parts.push('Visual: off');
     if (!state.includeLazy) parts.push('Lazy: off');
+    if (state.groupBy === 'category') parts.push('Grouped: Category');
+    if (state.heatmap) parts.push('Heatmap: KB');
     if (state.depth > 0) parts.push('Depth <= ' + state.depth);
     if (state.collapsed.size > 0) parts.push(state.collapsed.size + ' collapsed');
     if (state.hiddenIds.size > 0) parts.push(state.hiddenIds.size + ' hidden');
@@ -1019,7 +1198,8 @@
     state.theme = resolved;
     if (el.themeLabel) el.themeLabel.textContent = resolved === 'dark' ? 'Light' : 'Dark';
     try { localStorage.setItem('slice-diagram-theme', resolved); } catch { /* file:// storage optional */ }
-    renderMinimap();
+    if (state.heatmap) renderSvg();
+    else renderMinimap();
   }
 
   el.btnTheme.addEventListener('click', () => {
@@ -1029,6 +1209,7 @@
 
   el.btnExport.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (el.filterPopover) el.filterPopover.classList.remove('open');
     const rect = el.btnExport.getBoundingClientRect();
     const alignLeft = rect.right < 220;
     el.exportMenu.style.left = alignLeft ? '0' : 'auto';
@@ -1046,6 +1227,7 @@
       projectName: FULL_GRAPH.meta.projectName || 'slice-app',
       title: (FULL_GRAPH.meta.projectName || 'Slice App') + (state.view ? ' · ' + state.view : state.component ? ' · ' + state.component : ''),
       filterSummary: buildFilterSummary(),
+      heatmap: state.heatmap,
       theme: state.theme,
       allPresets: PRESETS
     };
@@ -1054,7 +1236,7 @@
       const svgStr = exportStandaloneSvg(currentLayout, activePreset, exportMeta);
       downloadBlob(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }), baseName + '-' + activePreset.id + '.svg');
       showToast('SVG downloaded (' + activePreset.label + ')');
-    } else if (type === 'png') {
+    } else if (type === 'png' || type === 'copy-png') {
       const svgStr = exportStandaloneSvg(currentLayout, activePreset, exportMeta);
       const img = new Image();
       const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
@@ -1070,9 +1252,17 @@
         ctx.scale(scale, scale);
         ctx.drawImage(img, 0, 0);
         URL.revokeObjectURL(url);
-        canvas.toBlob((blob) => {
-          if (blob) downloadBlob(blob, baseName + '-' + activePreset.id + '.png');
-          showToast('PNG downloaded (' + activePreset.label + ')');
+        canvas.toBlob(async (blob) => {
+          if (!blob) return;
+          if (type === 'copy-png' && navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+            try {
+              await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+              showToast('PNG copied to clipboard (' + activePreset.label + ')');
+              return;
+            } catch { /* fall back to download */ }
+          }
+          downloadBlob(blob, baseName + '-' + activePreset.id + '.png');
+          showToast(type === 'copy-png' ? 'Clipboard unavailable — PNG downloaded' : 'PNG downloaded (' + activePreset.label + ')');
         }, 'image/png');
       };
       img.src = url;
@@ -1180,6 +1370,14 @@
       applyLineageHighlight();
       renderInspector();
       writeHashState();
+    }
+  });
+  el.layerNodes.addEventListener('dblclick', (e) => {
+    if (e.target.closest('[data-collapse-id]')) return;
+    const g = e.target.closest('.node-group');
+    if (g && g.dataset.nodeId) {
+      e.stopPropagation();
+      drillIntoNode(g.dataset.nodeId);
     }
   });
 

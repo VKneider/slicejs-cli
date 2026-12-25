@@ -547,6 +547,10 @@ function computeSingleComponentLayout(inputNodes, inputEdges, opts) {
   for (const layer of layers) {
     layer.sort((a, b) => {
       if (a.isDummy !== b.isDummy) return a.isDummy ? 1 : -1;
+      if (a.groupKind === 'category' || b.groupKind === 'category') {
+        const gd = String(a.groupId || '').localeCompare(String(b.groupId || ''));
+        if (gd !== 0) return gd;
+      }
       const kd = (kindPriority[a.kind] ?? 9) - (kindPriority[b.kind] ?? 9);
       if (kd !== 0) return kd;
       return a.id.localeCompare(b.id);
@@ -600,11 +604,37 @@ function computeSingleComponentLayout(inputNodes, inputEdges, opts) {
         weights.set(node.id, avg);
       }
     }
-    layer.sort((a, b) => {
-      const diff = weights.get(a.id) - weights.get(b.id);
-      if (Math.abs(diff) > 1e-6) return diff;
-      return a.order - b.order;
-    });
+    const hasCatGroups = layer.some((n) => !n.isDummy && n.groupKind === 'category');
+    if (hasCatGroups) {
+      // Keep members of the same category group contiguous while ordering groups by mean barycenter
+      const groupAvg = new Map();
+      const groupCounts = new Map();
+      for (const node of layer) {
+        const gKey = node.isDummy ? '__dummy__' : (node.groupId || '__none__');
+        groupAvg.set(gKey, (groupAvg.get(gKey) || 0) + weights.get(node.id));
+        groupCounts.set(gKey, (groupCounts.get(gKey) || 0) + 1);
+      }
+      for (const [k, sum] of groupAvg) groupAvg.set(k, sum / groupCounts.get(k));
+      layer.sort((a, b) => {
+        if (a.isDummy !== b.isDummy) return a.isDummy ? 1 : -1;
+        const ga = a.isDummy ? '__dummy__' : (a.groupId || '__none__');
+        const gb = b.isDummy ? '__dummy__' : (b.groupId || '__none__');
+        if (ga !== gb) {
+          const gDiff = (groupAvg.get(ga) ?? 0) - (groupAvg.get(gb) ?? 0);
+          if (Math.abs(gDiff) > 1e-6) return gDiff;
+          return ga.localeCompare(gb);
+        }
+        const diff = weights.get(a.id) - weights.get(b.id);
+        if (Math.abs(diff) > 1e-6) return diff;
+        return a.order - b.order;
+      });
+    } else {
+      layer.sort((a, b) => {
+        const diff = weights.get(a.id) - weights.get(b.id);
+        if (Math.abs(diff) > 1e-6) return diff;
+        return a.order - b.order;
+      });
+    }
     layer.forEach((n, idx) => { n.order = idx; });
   };
 
@@ -1061,15 +1091,72 @@ function computeSingleComponentLayout(inputNodes, inputEdges, opts) {
     });
   }
 
-  // Real-node bounding extents before outer cycle rails
+  // Real-node list computed before edge label placement so labels avoid colliding with cards
+  const realNodes = [];
   let maxX = 0;
   let maxY = 0;
-  const realNodes = [];
   for (const node of layoutNodes.values()) {
     if (node.isDummy) continue;
     realNodes.push(node);
     maxX = Math.max(maxX, node.x + node.width);
     maxY = Math.max(maxY, node.y + node.height);
+  }
+
+  const placedLabelRects = [];
+  const rectsOverlap = (a, b) => (a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y);
+  const pickFreeLabelPos = (points, labelText) => {
+    if (!points || points.length < 2) return points?.[0] || { x: 0, y: 0 };
+    const estW = Math.max(44, Math.min(156, String(labelText || '').length * 6.4 + 18));
+    const estH = 22;
+
+    // Collect candidate points: prefer horizontal channel segments, then longer vertical segments
+    const candidates = [];
+    for (let i = 0; i < points.length - 1; i++) {
+      const a = points[i];
+      const b = points[i + 1];
+      const dx = Math.abs(b.x - a.x);
+      const dy = Math.abs(b.y - a.y);
+      const len = Math.hypot(dx, dy);
+      if (len < 16) continue;
+      const isHoriz = dy < 1.5;
+      const basePriority = isHoriz ? 0 : 1;
+      for (const t of [0.5, 0.32, 0.68]) {
+        const px = r1(a.x + (b.x - a.x) * t);
+        const py = r1(a.y + (b.y - a.y) * t);
+        const rect = { x: px - estW / 2 - 4, y: py - estH / 2 - 4, w: estW + 8, h: estH + 8 };
+        let nodeHits = 0;
+        for (const n of realNodes) {
+          if (rectsOverlap(rect, { x: n.x - 4, y: n.y - 4, w: n.width + 8, h: n.height + 8 })) {
+            nodeHits++;
+          }
+        }
+        let labelHits = 0;
+        for (const prev of placedLabelRects) {
+          if (rectsOverlap(rect, prev)) labelHits++;
+        }
+        const score = nodeHits * 1000 + labelHits * 200 + basePriority * 20 - Math.min(len, 180) * 0.05;
+        candidates.push({ x: px, y: py, rect, score });
+      }
+    }
+
+    if (!candidates.length) {
+      const midIdx = Math.floor(points.length / 2);
+      return {
+        x: r1((points[Math.max(0, midIdx - 1)].x + points[midIdx].x) / 2),
+        y: r1((points[Math.max(0, midIdx - 1)].y + points[midIdx].y) / 2)
+      };
+    }
+
+    candidates.sort((a, b) => a.score - b.score);
+    const best = candidates[0];
+    if (labelText) placedLabelRects.push(best.rect);
+    return { x: best.x, y: best.y };
+  };
+
+  for (const e of routedEdges) {
+    if (e.label || e.isCycle) {
+      e.labelPos = pickFreeLabelPos(e.points, e.isCycle ? 'cycle' : e.label);
+    }
   }
 
   // Route cycle back-edges via clean outer return rails
@@ -1122,19 +1209,23 @@ function computeSingleComponentLayout(inputNodes, inputEdges, opts) {
     });
   }
 
-  // Phase 7: Optional compound group hulls
+  // Phase 7: Optional compound group hulls (shell lazy groups or C4 category hulls)
+  // For category groups, bucket by (groupId, rank) so a hull never swallows unrelated nodes across distant layers.
   const groupBuckets = new Map();
   for (const node of realNodes) {
     if (!node.groupId) continue;
-    if (!groupBuckets.has(node.groupId)) {
-      groupBuckets.set(node.groupId, {
-        id: node.groupId,
+    const bucketKey = node.groupKind === 'category'
+      ? `${node.groupId}::r${node.rank}`
+      : node.groupId;
+    if (!groupBuckets.has(bucketKey)) {
+      groupBuckets.set(bucketKey, {
+        id: bucketKey,
         label: node.groupLabel || node.groupId,
         kind: node.groupKind || 'group',
         nodes: []
       });
     }
-    groupBuckets.get(node.groupId).nodes.push(node);
+    groupBuckets.get(bucketKey).nodes.push(node);
   }
 
   const groups = [];
@@ -1146,6 +1237,16 @@ function computeSingleComponentLayout(inputNodes, inputEdges, opts) {
       gy1 = Math.min(gy1, n.y);
       gx2 = Math.max(gx2, n.x + n.width);
       gy2 = Math.max(gy2, n.y + n.height);
+    }
+    // Safety check: for category hulls, skip if an unrelated node sits inside the rectangle
+    if (bucket.kind === 'category') {
+      const memberSet = new Set(bucket.nodes.map((n) => n.id));
+      const intruded = realNodes.some((other) => (
+        !memberSet.has(other.id)
+        && other.x < gx2 && other.x + other.width > gx1
+        && other.y < gy2 && other.y + other.height > gy1
+      ));
+      if (intruded) continue;
     }
     const padX = 16;
     const padTop = 30;
