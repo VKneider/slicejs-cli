@@ -24,6 +24,18 @@ function normalizeRouteQuery(input) {
   return raw;
 }
 
+const INTERNAL_ROUTE_RE = /^\/(?:__(?:test|slice-test|harness|debug|dev)|test-harness|slice-test)(?:\/|$)/i;
+const INTERNAL_COMPONENT_RE = /^(?:TestHarness|SliceTestHarness|__Test.*)$/i;
+const INTERNAL_FILE_RE = /(?:^|\/)(?:__tests?__|test-harness)(?:\/|$)|\.(?:spec|test)\.m?js$/i;
+
+export function isInternalTestRoute(routePath, componentName = '') {
+  return INTERNAL_ROUTE_RE.test(String(routePath || '')) || INTERNAL_COMPONENT_RE.test(String(componentName || ''));
+}
+
+export function isInternalTestComponent(name, relFile = '') {
+  return INTERNAL_COMPONENT_RE.test(String(name || '')) || INTERNAL_FILE_RE.test(String(relFile || ''));
+}
+
 function classifyComponentKind(comp) {
   if (comp.categoryType === 'Service' || comp.category === 'Service') return 'service';
   if (comp.isMultiRouteHandler || (Array.isArray(comp.multiRouteTargets) && comp.multiRouteTargets.length > 0)) {
@@ -247,6 +259,7 @@ export async function buildComponentGraph({ projectRoot }) {
       },
       dynamicCalls,
       isMultiRouteHandler: Boolean(comp.isMultiRouteHandler || multiRouteTargets.length > 0),
+      isInternal: isInternalTestComponent(comp.name, relFile),
       inDegree: 0,
       outDegree: 0,
       isShared: false,
@@ -262,7 +275,8 @@ export async function buildComponentGraph({ projectRoot }) {
       path: r.path,
       component: r.component,
       parentComponent: r.parentComponent || null,
-      exists: nodeMap.has(r.component)
+      exists: nodeMap.has(r.component),
+      isInternal: isInternalTestRoute(r.path, r.component)
     }));
 
   for (const r of routes) {
@@ -289,6 +303,7 @@ export async function buildComponentGraph({ projectRoot }) {
       targetComponent: r.component,
       parentComponent: r.parentComponent,
       isMultiRouteHandler: false,
+      isInternal: Boolean(r.isInternal),
       inDegree: 0,
       outDegree: 0,
       isShared: false,
@@ -429,13 +444,17 @@ export async function buildComponentGraph({ projectRoot }) {
     }
   }
 
+  const internalRoutePaths = new Set(routes.filter((r) => r.isInternal).map((r) => r.path));
   for (const [id, set] of routeSets) {
     const node = nodeMap.get(id);
     if (!node || node.kind === 'route') continue;
     node.routes = [...set].sort((a, b) => a.localeCompare(b));
+    if (!node.isInternal && node.routes.length > 0 && node.routes.every((rp) => internalRoutePaths.has(rp))) {
+      node.isInternal = true;
+    }
     const componentParents = node.usedBy.filter((u) => !u.startsWith('route:'));
     node.isShared = componentParents.length >= 2 || node.routes.length >= 2;
-    node.isOrphan = node.kind !== 'dynamic' && node.inDegree === 0 && node.routes.length === 0;
+    node.isOrphan = node.kind !== 'dynamic' && !node.isInternal && node.inDegree === 0 && node.routes.length === 0;
   }
 
   // Cycle detection over component-to-component edges
@@ -451,6 +470,7 @@ export async function buildComponentGraph({ projectRoot }) {
   const nodes = [...nodeMap.values()].sort((a, b) => a.id.localeCompare(b.id));
   edges.sort((a, b) => a.id.localeCompare(b.id));
   const orphans = nodes.filter((n) => n.isOrphan).map((n) => n.id);
+  const internalNodes = nodes.filter((n) => n.isInternal).map((n) => n.id);
   const categories = [...new Set(nodes.filter((n) => n.kind !== 'route' && n.kind !== 'dynamic').map((n) => n.category))]
     .sort((a, b) => a.localeCompare(b));
 
@@ -463,6 +483,7 @@ export async function buildComponentGraph({ projectRoot }) {
       edgeCount: edges.length,
       cycleCount: cycles.length,
       orphanCount: orphans.length,
+      internalCount: internalNodes.length,
       dynamicBuildCount: (analysis.dynamicBuildCalls || []).length,
       categories
     },
@@ -470,7 +491,8 @@ export async function buildComponentGraph({ projectRoot }) {
     nodes,
     edges,
     cycles,
-    orphans
+    orphans,
+    internalNodes
   };
 }
 
@@ -521,11 +543,25 @@ export function filterGraph(graph, options = {}) {
     hideVisual = false,
     includeLazy = true,
     includeDynamic = true,
+    includeInternal = false,
+    exclude = [],
     collapsedIds = []
   } = options;
 
   const maxDepth = Number.isFinite(Number(depth)) && Number(depth) >= 0 ? Number(depth) : Infinity;
   const collapsed = new Set(collapsedIds || []);
+  const excludedSet = new Set();
+  for (const raw of (exclude || [])) {
+    const item = String(raw || '').trim();
+    if (!item) continue;
+    excludedSet.add(item);
+    excludedSet.add(item.toLowerCase());
+    if (item.startsWith('/')) {
+      const norm = normalizeRouteQuery(item);
+      excludedSet.add(routeNodeId(norm));
+      excludedSet.add(routeNodeId(norm).toLowerCase());
+    }
+  }
 
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   const outMap = new Map();
@@ -539,9 +575,18 @@ export function filterGraph(graph, options = {}) {
     inMap.get(e.to)?.push(e);
   }
 
+  const isExcluded = (node) => {
+    if (!node) return true;
+    return excludedSet.has(node.id)
+      || excludedSet.has(node.id.toLowerCase())
+      || (node.name && (excludedSet.has(node.name) || excludedSet.has(node.name.toLowerCase())));
+  };
+
   const isNodeAllowed = (node, forceKeepSet) => {
     if (!node) return false;
     if (forceKeepSet.has(node.id)) return true;
+    if (isExcluded(node)) return false;
+    if (!includeInternal && node.isInternal) return false;
     if (hideServices && node.kind === 'service') return false;
     if (hideVisual && node.kind === 'visual') return false;
     if (!includeDynamic && node.kind === 'dynamic') return false;

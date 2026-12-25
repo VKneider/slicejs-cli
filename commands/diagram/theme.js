@@ -95,6 +95,43 @@ export const DIAGRAM_PRESETS = {
       cycle: '#dc2626'
     }
   },
+  'drawio-classic': {
+    id: 'drawio-classic',
+    label: 'Draw.io Classic',
+    description: 'Clean diagrams.net paper grid with soft-shadow architectural blocks',
+    theme: 'light',
+    style: 'engineering',
+    grid: true,
+    shadow: true,
+    sketch: false,
+    roughness: 0,
+    cornerRadius: 6,
+    fontFamily: '"IBM Plex Sans", "Helvetica Neue", Arial, sans-serif',
+    monoFont: '"IBM Plex Mono", ui-monospace, Consolas, monospace',
+    excalidrawFont: 2,
+    colors: {
+      bg: '#ffffff',
+      gridMinor: 'rgba(148, 163, 184, 0.14)',
+      gridMajor: 'rgba(148, 163, 184, 0.28)',
+      surface: '#ffffff',
+      surfaceRaised: '#f8fafc',
+      border: '#cbd5e1',
+      text: '#1f2937',
+      textMuted: '#64748b',
+      edge: '#475569',
+      route: { fill: '#dae8fc', stroke: '#6c8ebf', text: '#1e3a5f' },
+      shell: { fill: '#fff2cc', stroke: '#d6b656', text: '#5c4813', dashed: true },
+      component: { fill: '#ffffff', stroke: '#6c8ebf', text: '#1f2937' },
+      visual: { fill: '#f5f5f5', stroke: '#8c8c8c', text: '#333333' },
+      service: { fill: '#d5e8d4', stroke: '#82b366', text: '#1f4d2b', double: true },
+      dynamic: { fill: '#ffe6cc', stroke: '#d79b00', text: '#6b4700', dashed: true },
+      event: { fill: '#dae8fc', stroke: '#6c8ebf', text: '#1e3a5f' },
+      emitter: { fill: '#fff2cc', stroke: '#d6b656', text: '#5c4813' },
+      listener: { fill: '#d5e8d4', stroke: '#82b366', text: '#1f4d2b' },
+      both: { fill: '#e1d5e7', stroke: '#9673a6', text: '#3e274b' },
+      cycle: '#b85450'
+    }
+  },
   'blueprint-cad': {
     id: 'blueprint-cad',
     label: 'Blueprint CAD',
@@ -235,6 +272,10 @@ export function normalizeDiagramPreset(value, fallback = 'slice-engineering') {
     blueprint: 'blueprint-cad',
     cad: 'blueprint-cad',
     schematic: 'blueprint-cad',
+    drawio: 'drawio-classic',
+    diagrams: 'drawio-classic',
+    classic: 'drawio-classic',
+    architecture: 'drawio-classic',
     sketch: 'sketch-board',
     whiteboard: 'sketch-board',
     excalidraw: 'sketch-board',
@@ -251,6 +292,45 @@ export function normalizeDiagramPreset(value, fallback = 'slice-engineering') {
 export function getDiagramPreset(presetOrStyle) {
   const key = normalizeDiagramPreset(presetOrStyle, 'slice-engineering');
   return DIAGRAM_PRESETS[key] || DIAGRAM_PRESETS['slice-engineering'];
+}
+
+/**
+ * Returns a theme-matched copy of a preset so toggling Dark/Light in the
+ * browser explorer always produces WYSIWYG SVG/PNG/Draw.io/Excalidraw exports.
+ */
+export function resolvePresetForTheme(preset, theme) {
+  if (!preset) return DIAGRAM_PRESETS['slice-engineering'];
+  const targetTheme = theme === 'light' ? 'light' : 'dark';
+  if (preset.theme === targetTheme) return preset;
+  if (preset.id === 'slice-engineering' && targetTheme === 'light') {
+    const light = DIAGRAM_PRESETS['slice-minimal'];
+    return {
+      ...preset,
+      theme: 'light',
+      colors: {
+        ...light.colors,
+        gridMinor: 'rgba(14, 116, 144, 0.065)',
+        gridMajor: 'rgba(14, 116, 144, 0.13)',
+        shell: { ...light.colors.shell, dashed: true },
+        service: { ...light.colors.service, double: true }
+      }
+    };
+  }
+  if (preset.id === 'slice-minimal' && targetTheme === 'dark') {
+    const dark = DIAGRAM_PRESETS['slice-engineering'];
+    return {
+      ...preset,
+      theme: 'dark',
+      colors: {
+        ...dark.colors,
+        gridMinor: 'transparent',
+        gridMajor: 'transparent',
+        shell: { ...dark.colors.shell, dashed: false },
+        service: { ...dark.colors.service, double: false }
+      }
+    };
+  }
+  return preset;
 }
 
 export function buildMermaidClassDefs(presetOrId, domain = 'component') {
@@ -420,7 +500,45 @@ export const SLICE_BRAND_TOKENS_CSS = `
   --c-downstream: #64ffda;
 }
 
+:root[data-preset="drawio-classic"] {
+  --bg: #ffffff;
+  --bg-grid-minor: rgba(148, 163, 184, 0.14);
+  --bg-grid-major: rgba(148, 163, 184, 0.28);
+  --surface: #ffffff;
+  --surface-raised: #f8fafc;
+  --surface-hover: #f1f5f9;
+  --border: #cbd5e1;
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: #6c8ebf;
+  --text: #1f2937;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --primary: #4a7ebb;
+  --primary-bright: #3b6ea5;
+  --primary-soft: rgba(108, 142, 191, 0.14);
+  --secondary: #82b366;
+  --mark-color: #3b6ea5;
+  --c-route: #6c8ebf;
+  --c-route-bg: #dae8fc;
+  --c-route-text: #1e3a5f;
+  --c-shell: #d6b656;
+  --c-shell-bg: #fff2cc;
+  --c-comp: #6c8ebf;
+  --c-comp-bg: #ffffff;
+  --c-visual: #8c8c8c;
+  --c-visual-bg: #f5f5f5;
+  --c-service: #82b366;
+  --c-service-bg: #d5e8d4;
+  --c-dynamic: #d79b00;
+  --c-dynamic-bg: #ffe6cc;
+  --c-cycle: #b85450;
+  --c-edge: #475569;
+  --c-upstream: #4a7ebb;
+  --c-downstream: #4d8b55;
+}
+
 :root[data-preset="sketch-board"] {
+  --font-sans: "Virgil", "Segoe Print", "Bradley Hand", "Comic Sans MS", system-ui, sans-serif;
   --bg: #faf8f5;
   --surface: #ffffff;
   --surface-raised: #f3efe8;

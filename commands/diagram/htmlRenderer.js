@@ -90,7 +90,9 @@ export function renderInteractiveHtml(fullGraph, initialState = {}) {
       hideServices: Boolean(initialState.hideServices),
       hideVisual: Boolean(initialState.hideVisual),
       includeLazy: initialState.includeLazy !== false,
-      groupShells: initialState.groupShells !== false
+      groupShells: initialState.groupShells !== false,
+      includeInternal: Boolean(initialState.includeInternal),
+      exclude: Array.isArray(initialState.exclude) ? initialState.exclude : []
     }
   };
 
@@ -288,6 +290,12 @@ svg#diagram-svg { width: 100%; height: 100%; display: block; user-select: none; 
 :root[data-style="minimal"] .collapse-btn { opacity: 0; transition: opacity 120ms; }
 :root[data-style="minimal"] .node-group:hover .collapse-btn,
 :root[data-style="minimal"] .node-group.is-collapsed .collapse-btn { opacity: 1; }
+
+:root[data-preset="drawio-classic"] .node-box { filter: drop-shadow(0 2px 3px rgba(15, 23, 42, 0.10)); }
+:root[data-preset="sketch-board"] .node-sketch-stroke { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+:root[data-preset="sketch-board"] .node-group.kind-shell .node-sketch-stroke { stroke-dasharray: 6 4; }
+:root[data-preset="sketch-board"] .node-group.kind-dynamic .node-sketch-stroke { stroke-dasharray: 4 3; }
+:root[data-preset="sketch-board"] .edge-path { stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.65; }
 
 /* Floating HUD */
 .hud-bottom-left {
@@ -497,6 +505,7 @@ ${GENERATED_MD_MARKER}
     <button id="btn-visual" class="ctrl-btn" title="Toggle Visual UI primitives">Visual</button>
     <button id="btn-lazy" class="ctrl-btn" title="Toggle lazy MultiRoute sub-views">Lazy</button>
     <button id="btn-groups" class="ctrl-btn" title="Group MultiRoute lazy sub-views">Groups</button>
+    <button id="btn-tests" class="ctrl-btn" title="Show/hide internal test harness routes &amp; components" style="display:none">Tests</button>
 
     <select id="depth-select" class="ctrl-select" title="Max hierarchy depth">
       <option value="0">Depth: All</option>
@@ -515,12 +524,14 @@ ${GENERATED_MD_MARKER}
     <select id="preset-select" class="ctrl-select" title="Visual &amp; export preset">
       <option value="slice-engineering">Slice Engineering</option>
       <option value="slice-minimal">Slice Minimal</option>
-      <option value="blueprint-cad">Blueprint CAD</option>
+      <option value="drawio-classic">Draw.io Classic</option>
       <option value="sketch-board">Sketch Board</option>
+      <option value="blueprint-cad">Blueprint CAD</option>
       <option value="monochrome-print">Monochrome Print</option>
     </select>
 
     <button id="btn-expand" class="ctrl-btn" title="Expand all collapsed subtrees" style="display:none">Expand</button>
+    <button id="btn-hidden" class="ctrl-btn warn" title="View or restore hidden nodes/routes" style="display:none"></button>
 
     <span class="spacer"></span>
 

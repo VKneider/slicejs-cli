@@ -619,3 +619,115 @@ test('filterGraph isolates a single view under flat MultiRoute shells without le
     await cleanupTestProject(root);
   }
 });
+
+test('layoutEngine folds dense layers and packs disconnected components to preserve a readable aspect ratio', () => {
+  const nodes = [
+    { id: 'route:/', label: '/', kind: 'route' },
+    { id: 'AppShell', label: 'AppShell', kind: 'shell' },
+    { id: 'route:/404', label: '/404', kind: 'route' },
+    { id: 'NotFound', label: 'NotFound', kind: 'visual' }
+  ];
+  const edges = [
+    { id: 'r1', from: 'route:/', to: 'AppShell', kind: 'route' },
+    { id: 'r404', from: 'route:/404', to: 'NotFound', kind: 'route' }
+  ];
+  for (let i = 1; i <= 24; i++) {
+    const id = `Widget${i}`;
+    nodes.push({ id, label: id, kind: 'visual' });
+    edges.push({ id: `e${i}`, from: 'AppShell', to: id, kind: 'build' });
+  }
+
+  const layout = computeLayout({ nodes, edges }, { direction: 'TD' });
+  assert.equal(layout.nodes.length, 28);
+  assert.ok(layout.width < 2400, `folded layout should stay compact horizontally, got ${layout.width}`);
+  const ratio = layout.width / layout.height;
+  assert.ok(ratio < 2.6, `folded layout aspect ratio should stay readable (got ${ratio.toFixed(2)})`);
+
+  // Confirm zero pairwise node overlaps after folding + 2D shelf packing
+  for (let i = 0; i < layout.nodes.length; i++) {
+    const a = layout.nodes[i];
+    for (let j = i + 1; j < layout.nodes.length; j++) {
+      const b = layout.nodes[j];
+      const overlapX = a.x < b.x + b.width && a.x + a.width > b.x;
+      const overlapY = a.y < b.y + b.height && a.y + a.height > b.y;
+      assert.equal(overlapX && overlapY, false, `nodes ${a.id} and ${b.id} must not overlap`);
+    }
+  }
+});
+
+test('filterGraph excludes internal test harness routes by default, supports includeInternal and --exclude, and presets export WYSIWYG SVG', async () => {
+  const root = await createTestProject({ visualComponents: ['Button'] });
+  try {
+    await fs.writeFile(
+      path.join(root, 'src', 'Components', 'components.js'),
+      `const components = ${JSON.stringify({
+        HomePage: 'AppComponents',
+        NotFound: 'Visual',
+        TestHarness: 'AppComponents',
+        Button: 'Visual'
+      }, null, 2)};\nexport default components;\n`
+    );
+    await fs.writeFile(
+      path.join(root, 'src', 'routes.js'),
+      `export default [
+  { path: '/__test', component: 'TestHarness' },
+  { path: '/', component: 'HomePage' },
+  { path: '/404', component: 'NotFound' }
+];
+`
+    );
+    const writeComp = async (cat, name, code) => {
+      const dir = path.join(root, 'src', 'Components', cat, name);
+      await fs.ensureDir(dir);
+      await fs.writeFile(path.join(dir, `${name}.js`), code);
+    };
+    await writeComp('AppComponents', 'HomePage', `export default class HomePage extends HTMLElement { async init() { await slice.build('Button', {}); } }`);
+    await writeComp('AppComponents', 'TestHarness', `export default class TestHarness extends HTMLElement {}`);
+    await writeComp('Visual', 'NotFound', `export default class NotFound extends HTMLElement {}`);
+    await writeComp('Visual', 'Button', `export default class Button extends HTMLElement {}`);
+
+    const graph = await buildComponentGraph({ projectRoot: root });
+    assert.ok(graph.internalNodes.includes('route:/__test'));
+    assert.ok(graph.internalNodes.includes('TestHarness'));
+
+    // Default excludes internal test harness
+    const defaultSlice = filterGraph(graph, {});
+    assert.equal(defaultSlice.nodes.some((n) => n.id === 'route:/__test'), false);
+    assert.equal(defaultSlice.nodes.some((n) => n.id === 'TestHarness'), false);
+    assert.equal(defaultSlice.nodes.some((n) => n.id === 'HomePage'), true);
+
+    // Explicit includeInternal restores test harness
+    const withTests = filterGraph(graph, { includeInternal: true });
+    assert.equal(withTests.nodes.some((n) => n.id === 'TestHarness'), true);
+
+    // Explicit exclude hides /404 & NotFound
+    const excluded = filterGraph(graph, { exclude: ['/404', 'NotFound'] });
+    assert.equal(excluded.nodes.some((n) => n.id === 'route:/404'), false);
+    assert.equal(excluded.nodes.some((n) => n.id === 'NotFound'), false);
+
+    // Draw.io Classic, Sketch Board (hand-drawn paths), and Light-theme WYSIWYG SVG
+    const { getDiagramPreset } = await import('../commands/diagram/theme.js');
+    const { exportStandaloneSvg } = await import('../commands/diagram/exporters.js');
+    const layout = computeLayout(excluded, { direction: 'TD' });
+
+    const drawioSvg = exportStandaloneSvg(layout, getDiagramPreset('drawio-classic'), {
+      title: 'Test App',
+      filterSummary: 'All Routes · 1 hidden'
+    });
+    assert.match(drawioSvg, /card-shadow/);
+    assert.match(drawioSvg, /Draw\.io Classic/);
+    assert.match(drawioSvg, /All Routes · 1 hidden/);
+
+    const sketchSvg = exportStandaloneSvg(layout, getDiagramPreset('sketch-board'), { title: 'Test App' });
+    assert.match(sketchSvg, /Sketch Board/);
+    assert.match(sketchSvg, /Q /);
+
+    const lightEngSvg = exportStandaloneSvg(layout, getDiagramPreset('slice-engineering'), {
+      title: 'Test App',
+      theme: 'light'
+    });
+    assert.match(lightEngSvg, /fill="#f6fafc"/, 'light theme override should export light Porcelain Mist background');
+  } finally {
+    await cleanupTestProject(root);
+  }
+});

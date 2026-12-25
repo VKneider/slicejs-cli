@@ -30,10 +30,13 @@
     hideVisual: PAYLOAD.initial.hideVisual,
     includeLazy: PAYLOAD.initial.includeLazy,
     groupShells: PAYLOAD.initial.groupShells,
+    showInternal: Boolean(PAYLOAD.initial.includeInternal),
+    hiddenIds: new Set(Array.isArray(PAYLOAD.initial.exclude) ? PAYLOAD.initial.exclude : []),
     collapsed: new Set(),
     selectedId: null,
     hoveredId: null,
     showHealthDrawer: false,
+    showHiddenDrawer: false,
     theme: PAYLOAD.initial.theme || 'dark'
   };
 
@@ -49,11 +52,13 @@
     btnVisual: document.getElementById('btn-visual'),
     btnLazy: document.getElementById('btn-lazy'),
     btnGroups: document.getElementById('btn-groups'),
+    btnTests: document.getElementById('btn-tests'),
     depthSelect: document.getElementById('depth-select'),
     dirTd: document.getElementById('dir-td'),
     dirLr: document.getElementById('dir-lr'),
     presetSelect: document.getElementById('preset-select'),
     btnExpand: document.getElementById('btn-expand'),
+    btnHidden: document.getElementById('btn-hidden'),
     btnHealth: document.getElementById('btn-health'),
     btnTheme: document.getElementById('btn-theme'),
     themeLabel: document.getElementById('theme-label'),
@@ -136,6 +141,10 @@
     if (params.has('visual')) state.hideVisual = params.get('visual') === '0';
     if (params.has('lazy')) state.includeLazy = params.get('lazy') !== '0';
     if (params.has('groups')) state.groupShells = params.get('groups') !== '0';
+    if (params.has('tests')) state.showInternal = params.get('tests') === '1';
+    if (params.has('hide')) {
+      state.hiddenIds = new Set(params.get('hide').split(',').map((s) => s.trim()).filter(Boolean));
+    }
     if (params.has('depth')) state.depth = Number(params.get('depth')) || 0;
     if (params.has('focus') && NODE_BY_ID.has(params.get('focus'))) {
       state.selectedId = params.get('focus');
@@ -157,6 +166,8 @@
     if (state.hideVisual) params.set('visual', '0');
     if (!state.includeLazy) params.set('lazy', '0');
     if (!state.groupShells) params.set('groups', '0');
+    if (state.showInternal) params.set('tests', '1');
+    if (state.hiddenIds.size > 0) params.set('hide', [...state.hiddenIds].join(','));
     if (state.depth > 0) params.set('depth', String(state.depth));
     if (state.selectedId) params.set('focus', state.selectedId);
     const nextHash = '#' + params.toString();
@@ -179,14 +190,15 @@
 
   function populateScopeSelect() {
     const opts = ['<option value="all">All Routes &amp; Components</option>'];
-    if (FULL_GRAPH.routes.length > 0) {
+    const visibleRoutes = FULL_GRAPH.routes.filter((r) => state.showInternal || !r.isInternal);
+    if (visibleRoutes.length > 0) {
       opts.push('<optgroup label="Views / Routes">');
-      for (const r of FULL_GRAPH.routes) {
+      for (const r of visibleRoutes) {
         opts.push('<option value="view:' + esc(r.path) + '">' + esc(resolveRouteDisplayLabel(r)) + '</option>');
       }
       opts.push('</optgroup>');
     }
-    const comps = FULL_GRAPH.nodes.filter((n) => n.kind !== 'route' && n.kind !== 'dynamic');
+    const comps = FULL_GRAPH.nodes.filter((n) => n.kind !== 'route' && n.kind !== 'dynamic' && (state.showInternal || !n.isInternal));
     if (comps.length > 0) {
       opts.push('<optgroup label="Components">');
       for (const c of comps) {
@@ -206,6 +218,15 @@
     el.btnVisual.classList.toggle('active', !state.hideVisual);
     el.btnLazy.classList.toggle('active', state.includeLazy);
     el.btnGroups.classList.toggle('active', state.groupShells);
+    if (el.btnTests) {
+      const hasInternal = (FULL_GRAPH.meta.internalCount || 0) > 0;
+      el.btnTests.style.display = hasInternal ? '' : 'none';
+      el.btnTests.classList.toggle('active', state.showInternal);
+    }
+    if (el.btnHidden) {
+      el.btnHidden.style.display = state.hiddenIds.size > 0 ? '' : 'none';
+      el.btnHidden.textContent = 'Hidden (' + state.hiddenIds.size + ')';
+    }
     el.depthSelect.value = String(state.depth || 0);
     el.dirTd.classList.toggle('active', state.direction === 'TD');
     el.dirLr.classList.toggle('active', state.direction === 'LR');
@@ -225,6 +246,11 @@
     }
   }
 
+  function isNodeManuallyHidden(node) {
+    if (!node || state.hiddenIds.size === 0) return false;
+    return state.hiddenIds.has(node.id) || (node.name && state.hiddenIds.has(node.name));
+  }
+
   function sliceActiveGraph() {
     const maxDepth = state.depth > 0 ? state.depth : Infinity;
     const forceKeep = new Set();
@@ -234,6 +260,8 @@
     const allowed = (node) => {
       if (!node) return false;
       if (forceKeep.has(node.id)) return true;
+      if (isNodeManuallyHidden(node)) return false;
+      if (!state.showInternal && node.isInternal) return false;
       if (state.hideServices && node.kind === 'service') return false;
       if (state.hideVisual && node.kind === 'visual') return false;
       return true;
@@ -416,8 +444,14 @@
     )).join('');
     el.layerGroups.innerHTML = groupsHtml;
 
+    const activePresetObj = getActivePresetObj();
+    const isSketch = Boolean(activePresetObj?.sketch);
+
     const edgesHtml = currentLayout.edges.map((e) => {
       const cls = 'edge-path kind-' + e.kind + (e.isCycle ? ' is-cycle' : '');
+      const pathD = isSketch && Array.isArray(e.points) && e.points.length >= 2
+        ? sketchPolylinePath(e.points, e.id)
+        : e.svgPath;
       const labelText = e.isCycle ? 'cycle' : (e.label || '');
       let labelSvg = '';
       if (labelText && e.labelPos) {
@@ -433,7 +467,7 @@
       }
       return (
         '<g class="edge-group" data-edge-id="' + esc(e.id) + '" data-from="' + esc(e.from) + '" data-to="' + esc(e.to) + '">' +
-          '<path class="' + cls + '" d="' + e.svgPath + '" marker-end="' + markerForEdge(e, null) + '" />' +
+          '<path class="' + cls + '" d="' + pathD + '" marker-end="' + markerForEdge(e, null) + '" />' +
           labelSvg +
         '</g>'
       );
@@ -442,20 +476,20 @@
 
     const isMinimal = state.style === 'minimal';
     const nodesHtml = currentLayout.nodes.map((n) => {
-      const rx = n.kind === 'route' ? n.height / 2 : (isMinimal ? 10 : 7);
+      const rx = n.kind === 'route' ? n.height / 2 : (activePresetObj?.cornerRadius ?? (isMinimal ? 10 : 7));
       const accent = accentColorForKind(n.kind);
       const maxTitleChars = Math.max(12, Math.floor((n.width - (!isMinimal && n.isShared ? 56 : 30)) / 7.3));
       const maxSubChars = Math.max(16, Math.floor((n.width - 28) / 5.8));
       const titleText = truncate(n.label, maxTitleChars);
       const subBits = [n.sublabel];
-      if (!isMinimal && n.codeSize > 0) subBits.push(fmtKb(n.codeSize));
+      if (!isMinimal && !isSketch && n.codeSize > 0) subBits.push(fmtKb(n.codeSize));
       const subText = truncate(subBits.filter(Boolean).join(' · '), maxSubChars);
 
       let extraSvg = '';
-      if (n.kind !== 'route') {
+      if (n.kind !== 'route' && !isSketch) {
         extraSvg += '<rect class="node-accent" x="' + (n.x + 6) + '" y="' + (n.y + 8) + '" width="4" height="' + (n.height - 16) + '" fill="' + accent + '" />';
       }
-      if (n.kind === 'service') {
+      if (n.kind === 'service' && !isSketch) {
         extraSvg += '<rect class="node-inner-frame" x="' + (n.x + 3.5) + '" y="' + (n.y + 3.5) + '" width="' + (n.width - 7) + '" height="' + (n.height - 7) + '" rx="6" fill="none" stroke="var(--c-service)" stroke-opacity="0.35" stroke-width="1" />';
       }
       if (n.isShared && n.kind !== 'route') {
@@ -476,15 +510,19 @@
           '</g>';
       }
 
-      const textX = n.kind === 'route' ? n.x + n.width / 2 : (isMinimal ? n.x + 14 : n.x + 18);
+      const textX = n.kind === 'route' ? n.x + n.width / 2 : (isMinimal || isSketch ? n.x + 14 : n.x + 18);
       const anchor = n.kind === 'route' ? 'middle' : 'start';
       const titleY = n.kind === 'route' ? n.y + n.height / 2 + 4.5 : n.y + 24;
       const collapsedClass = n.isCollapsed ? ' is-collapsed' : '';
+      const boxSvg = isSketch && n.kind !== 'route'
+        ? '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '" style="stroke:none" />' +
+          '<path class="node-sketch-stroke" d="' + sketchRectStrokePath(n.x, n.y, n.width, n.height, n.id, 2) + '" stroke="' + accent + '" stroke-width="1.5" />'
+        : '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '" />';
 
       return (
         '<g class="node-group kind-' + n.kind + collapsedClass + '" data-node-id="' + esc(n.id) + '">' +
-          '<title>' + esc(n.label + (n.file ? ' (' + n.file + ')' : '')) + '</title>' +
-          '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '" />' +
+          '<title>' + esc(n.label + (n.file ? ' (' + n.file + ')' : '') + ' · Shift+Click to hide') + '</title>' +
+          boxSvg +
           extraSvg +
           '<text class="node-title" x="' + textX + '" y="' + titleY + '" text-anchor="' + anchor + '">' + esc(titleText) + '</text>' +
           (n.kind === 'route' ? '' : '<text class="node-sub" x="' + textX + '" y="' + (n.y + 42) + '">' + esc(subText) + '</text>') +
@@ -635,6 +673,10 @@
   }
 
   function renderInspector() {
+    if (state.showHiddenDrawer) {
+      renderHiddenInspector();
+      return;
+    }
     if (state.showHealthDrawer) {
       renderHealthInspector();
       return;
@@ -667,6 +709,7 @@
       actions.push('<button class="ctrl-btn" data-action="scope-comp" data-val="' + esc(node.id) + '" data-dir="downstream">Downstream</button>');
       actions.push('<button class="ctrl-btn" data-action="scope-comp" data-val="' + esc(node.id) + '" data-dir="upstream">Upstream</button>');
     }
+    actions.push('<button class="ctrl-btn warn" data-action="hide-node" data-val="' + esc(node.id) + '">Hide from diagram</button>');
     if (node.file) {
       actions.push('<button class="ctrl-btn" data-action="copy-text" data-val="' + esc(node.file) + '">Copy path</button>');
     }
@@ -792,6 +835,26 @@
     el.inspBody.innerHTML = sections.join('') || '<p>No architecture issues detected.</p>';
   }
 
+  function renderHiddenInspector() {
+    el.inspector.classList.remove('hidden');
+    el.inspKind.textContent = 'Visibility Filter';
+    el.inspTitle.textContent = 'Hidden Items (' + state.hiddenIds.size + ')';
+    el.inspFile.textContent = 'Excluded from canvas and all exports';
+    const items = [...state.hiddenIds];
+    if (!items.length) {
+      el.inspBody.innerHTML = '<p>No hidden items. Shift+Click any node or use "Hide from diagram" to exclude it.</p>';
+      return;
+    }
+    el.inspBody.innerHTML =
+      '<div class="insp-actions"><button class="ctrl-btn active" data-action="restore-all">Restore all (' + items.length + ')</button></div>' +
+      '<div class="insp-section"><h4>Click an item to restore</h4><div class="chip-list">' +
+      items.map((id) => {
+        const n = NODE_BY_ID.get(id);
+        return '<button class="chip" data-action="unhide-node" data-val="' + esc(id) + '">+ ' + esc(n ? n.label : id) + '</button>';
+      }).join('') +
+      '</div></div>';
+  }
+
   function buildMermaidFromCurrent() {
     const dir = state.direction === 'LR' ? 'LR' : 'TD';
     const lines = ['flowchart ' + dir];
@@ -892,9 +955,40 @@
   el.btnVisual.addEventListener('click', () => { state.hideVisual = !state.hideVisual; rebuildAndRender(true); });
   el.btnLazy.addEventListener('click', () => { state.includeLazy = !state.includeLazy; rebuildAndRender(true); });
   el.btnGroups.addEventListener('click', () => { state.groupShells = !state.groupShells; rebuildAndRender(false); });
+  if (el.btnTests) {
+    el.btnTests.addEventListener('click', () => {
+      state.showInternal = !state.showInternal;
+      populateScopeSelect();
+      rebuildAndRender(true);
+    });
+  }
+  if (el.btnHidden) {
+    el.btnHidden.addEventListener('click', () => {
+      state.showHealthDrawer = false;
+      state.showHiddenDrawer = !state.showHiddenDrawer;
+      renderInspector();
+    });
+  }
   el.depthSelect.addEventListener('change', () => { state.depth = Number(el.depthSelect.value) || 0; rebuildAndRender(true); });
   function getActivePresetObj() {
     return PRESETS[state.preset] || PRESETS['slice-engineering'];
+  }
+
+  function buildFilterSummary() {
+    const compCount = currentLayout.nodes.filter((n) => n.kind !== 'route' && n.kind !== 'dynamic').length;
+    const scopeText = state.mode === 'view' && state.view
+      ? 'View ' + state.view
+      : state.mode === 'component' && state.component
+        ? 'Component ' + state.component + ' (' + state.componentDirection + ')'
+        : 'All Routes';
+    const parts = [scopeText, compCount + ' components', currentLayout.edges.length + ' edges', state.direction];
+    if (state.hideServices) parts.push('Services: off');
+    if (state.hideVisual) parts.push('Visual: off');
+    if (!state.includeLazy) parts.push('Lazy: off');
+    if (state.depth > 0) parts.push('Depth <= ' + state.depth);
+    if (state.collapsed.size > 0) parts.push(state.collapsed.size + ' collapsed');
+    if (state.hiddenIds.size > 0) parts.push(state.hiddenIds.size + ' hidden');
+    return parts.join(' · ');
   }
 
   el.dirTd.addEventListener('click', () => { state.direction = 'TD'; rebuildAndRender(true); });
@@ -914,6 +1008,7 @@
   if (el.presetSelect) el.presetSelect.addEventListener('change', () => applyPreset(el.presetSelect.value));
   el.btnExpand.addEventListener('click', () => { state.collapsed.clear(); rebuildAndRender(true); });
   el.btnHealth.addEventListener('click', () => {
+    state.showHiddenDrawer = false;
     state.showHealthDrawer = !state.showHealthDrawer;
     renderInspector();
   });
@@ -946,10 +1041,13 @@
     if (!btn) return;
     const type = btn.dataset.export;
     const baseName = (FULL_GRAPH.meta.projectName || 'slice-architecture').replace(/[^a-z0-9-_]+/gi, '-');
-    const activePreset = getActivePresetObj();
+    const activePreset = resolvePresetForExport(getActivePresetObj(), state.theme, PRESETS);
     const exportMeta = {
       projectName: FULL_GRAPH.meta.projectName || 'slice-app',
-      title: (FULL_GRAPH.meta.projectName || 'Slice App') + (state.view ? ' · ' + state.view : state.component ? ' · ' + state.component : '')
+      title: (FULL_GRAPH.meta.projectName || 'Slice App') + (state.view ? ' · ' + state.view : state.component ? ' · ' + state.component : ''),
+      filterSummary: buildFilterSummary(),
+      theme: state.theme,
+      allPresets: PRESETS
     };
 
     if (type === 'svg') {
@@ -961,11 +1059,14 @@
       const img = new Image();
       const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
       img.onload = () => {
-        const scale = 2;
+        const maxDim = Math.max(img.width || 1, img.height || 1);
+        const scale = maxDim > 4096 ? Math.max(1, Math.min(2, 8192 / maxDim)) : 2;
         const canvas = document.createElement('canvas');
         canvas.width = Math.ceil(img.width * scale);
         canvas.height = Math.ceil(img.height * scale);
         const ctx = canvas.getContext('2d');
+        ctx.fillStyle = activePreset.colors.bg || '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.scale(scale, scale);
         ctx.drawImage(img, 0, 0);
         URL.revokeObjectURL(url);
@@ -1065,8 +1166,17 @@
     const g = e.target.closest('.node-group');
     if (g) {
       e.stopPropagation();
+      const clickedId = g.dataset.nodeId;
+      if (e.shiftKey && clickedId) {
+        state.hiddenIds.add(clickedId);
+        if (state.selectedId === clickedId) state.selectedId = null;
+        showToast('Hidden: ' + (NODE_BY_ID.get(clickedId)?.label || clickedId));
+        rebuildAndRender(false);
+        return;
+      }
       state.showHealthDrawer = false;
-      state.selectedId = g.dataset.nodeId;
+      state.showHiddenDrawer = false;
+      state.selectedId = clickedId;
       applyLineageHighlight();
       renderInspector();
       writeHashState();
@@ -1076,6 +1186,7 @@
   el.inspClose.addEventListener('click', () => {
     state.selectedId = null;
     state.showHealthDrawer = false;
+    state.showHiddenDrawer = false;
     applyLineageHighlight();
     renderInspector();
     writeHashState();
@@ -1085,7 +1196,29 @@
     if (!btn) return;
     const action = btn.dataset.action;
     const val = btn.dataset.val;
+    if (action === 'hide-node') {
+      state.hiddenIds.add(val);
+      if (state.selectedId === val) state.selectedId = null;
+      state.showHealthDrawer = false;
+      state.showHiddenDrawer = false;
+      showToast('Hidden: ' + (NODE_BY_ID.get(val)?.label || val));
+      rebuildAndRender(false);
+      return;
+    }
+    if (action === 'unhide-node') {
+      state.hiddenIds.delete(val);
+      if (state.hiddenIds.size === 0) state.showHiddenDrawer = false;
+      rebuildAndRender(false);
+      return;
+    }
+    if (action === 'restore-all') {
+      state.hiddenIds.clear();
+      state.showHiddenDrawer = false;
+      rebuildAndRender(true);
+      return;
+    }
     state.showHealthDrawer = false;
+    state.showHiddenDrawer = false;
     if (action === 'scope-view') {
       state.mode = 'view'; state.view = val; state.component = ''; state.collapsed.clear();
       rebuildAndRender(true);

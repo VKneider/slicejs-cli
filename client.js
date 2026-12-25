@@ -827,14 +827,16 @@ sliceClient
   .option("--depth <n>", "Maximum traversal depth (non-negative integer)")
   .option("--direction <dir>", "Neighborhood direction for --component: both, downstream, or upstream", "both")
   .option("--layout <orientation>", "Layout orientation: TD (top-down) or LR (left-right)")
-  .option("--preset <name>", "Visual/export preset: slice-engineering, slice-minimal, blueprint-cad, sketch-board, monochrome-print")
-  .option("--style <preset>", "Alias for --preset (engineering or minimal)")
+  .option("--preset <name>", "Visual/export preset: slice-engineering, slice-minimal, drawio-classic, sketch-board, blueprint-cad, monochrome-print")
+  .option("--style <preset>", "Alias for --preset (engineering, minimal, drawio, sketch, blueprint, monochrome)")
   .option("--format <fmt>", "Output format: ascii, mmd, html, svg, drawio, excalidraw, d2, or json")
   .option("-o, --out <path>", "Write output to a custom file path (auto-infers format from extension)")
   .option("--open", "Generate interactive HTML and open it in the default browser")
   .option("--hide-services", "Exclude Service singletons from the diagram")
   .option("--hide-visual", "Exclude Visual UI primitives from the diagram")
   .option("--no-lazy", "Exclude lazy MultiRoute sub-views")
+  .option("--include-tests", "Include internal test harness routes/components (excluded by default)")
+  .option("--exclude <items>", "Comma-separated routes or component names to hide (e.g. /404,NotFound)")
   .option("--json", "Print machine-readable JSON graph")
   .action(async (options) => {
     await runWithVersionCheck(async () => {

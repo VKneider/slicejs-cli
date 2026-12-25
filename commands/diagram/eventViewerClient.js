@@ -211,18 +211,24 @@
       '</g>'
     )).join('');
 
+    const activePresetObj = getActivePresetObj();
+    const isSketch = Boolean(activePresetObj?.sketch);
+
     el.layerEdges.innerHTML = currentLayout.edges.map((e) => {
       const cls = 'edge-path kind-' + e.kind + (e.isCycle ? ' is-cycle' : '');
+      const pathD = isSketch && Array.isArray(e.points) && e.points.length >= 2
+        ? sketchPolylinePath(e.points, e.id)
+        : e.svgPath;
       return (
         '<g class="edge-group" data-edge-id="' + esc(e.id) + '" data-from="' + esc(e.from) + '" data-to="' + esc(e.to) + '">' +
-          '<path class="' + cls + '" d="' + e.svgPath + '" marker-end="' + markerForEdge(e, null) + '" />' +
+          '<path class="' + cls + '" d="' + pathD + '" marker-end="' + markerForEdge(e, null) + '" />' +
         '</g>'
       );
     }).join('');
 
     const isMinimal = state.style === 'minimal';
     el.layerNodes.innerHTML = currentLayout.nodes.map((n) => {
-      const rx = n.kind === 'event' ? n.height / 2 : (isMinimal ? 9 : 6);
+      const rx = n.kind === 'event' ? n.height / 2 : (activePresetObj?.cornerRadius ?? (isMinimal ? 9 : 6));
       const accent = accentColorForKind(n.kind);
       const maxTitleChars = Math.max(12, Math.floor((n.width - 28) / 7.2));
       const maxSubChars = Math.max(16, Math.floor((n.width - 26) / 5.8));
@@ -230,7 +236,7 @@
       const subText = truncate(n.sublabel || '', maxSubChars);
 
       let extraSvg = '';
-      if (n.kind !== 'event') {
+      if (n.kind !== 'event' && !isSketch) {
         extraSvg += '<rect class="node-accent" x="' + (n.x + 6) + '" y="' + (n.y + 8) + '" width="4" height="' + (n.height - 16) + '" fill="' + accent + '" />';
       }
       if (!isMinimal && n.kind === 'event' && n.declared === false) {
@@ -241,14 +247,18 @@
           '<text class="node-badge-text" x="' + (bx + 8) + '" y="' + (by + 11) + '" text-anchor="middle">!</text>';
       }
 
-      const textX = n.kind === 'event' ? n.x + n.width / 2 : (isMinimal ? n.x + 14 : n.x + 18);
+      const textX = n.kind === 'event' ? n.x + n.width / 2 : (isMinimal || isSketch ? n.x + 14 : n.x + 18);
       const anchor = n.kind === 'event' ? 'middle' : 'start';
       const titleY = n.kind === 'event' ? n.y + n.height / 2 + 4 : n.y + 23;
+      const boxSvg = isSketch && n.kind !== 'event'
+        ? '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '" style="stroke:none" />' +
+          '<path class="node-sketch-stroke" d="' + sketchRectStrokePath(n.x, n.y, n.width, n.height, n.id, 2) + '" stroke="' + accent + '" stroke-width="1.5" />'
+        : '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '" />';
 
       return (
         '<g class="node-group kind-' + n.kind + ' ' + n.kind + '" data-node-id="' + esc(n.id) + '">' +
           '<title>' + esc(n.label + (n.sublabel ? ' — ' + n.sublabel : '')) + '</title>' +
-          '<rect class="node-box" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="' + rx + '" />' +
+          boxSvg +
           extraSvg +
           '<text class="node-title" x="' + textX + '" y="' + titleY + '" text-anchor="' + anchor + '">' + esc(titleText) + '</text>' +
           (n.kind === 'event' ? '' : '<text class="node-sub" x="' + textX + '" y="' + (n.y + 40) + '">' + esc(subText) + '</text>') +
@@ -623,9 +633,22 @@
     const btn = e.target.closest('button[data-export]');
     if (!btn) return;
     const type = btn.dataset.export;
-    const activePreset = getActivePresetObj();
+    const activePreset = resolvePresetForExport(getActivePresetObj(), state.theme, PRESETS);
+    const eventCount = currentLayout.nodes.filter((n) => n.kind === 'event').length;
+    const filterSummary = [
+      state.namespace ? 'Namespace: ' + state.namespace : 'All namespaces',
+      eventCount + ' events',
+      currentLayout.edges.length + ' links',
+      state.direction,
+      !state.showDynamic ? 'Dynamic: off' : ''
+    ].filter(Boolean).join(' · ');
     const baseName = 'slice-events' + (state.namespace ? '-' + state.namespace : '') + '-' + activePreset.id;
-    const exportMeta = { title: 'Slice.js Events' + (state.namespace ? ' · ' + state.namespace : '') };
+    const exportMeta = {
+      title: 'Slice.js Events' + (state.namespace ? ' · ' + state.namespace : ''),
+      filterSummary,
+      theme: state.theme,
+      allPresets: PRESETS
+    };
 
     if (type === 'svg') {
       downloadBlob(new Blob([exportStandaloneSvg(currentLayout, activePreset, exportMeta)], { type: 'image/svg+xml;charset=utf-8' }), baseName + '.svg');
@@ -635,11 +658,15 @@
       const img = new Image();
       const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
       img.onload = () => {
+        const maxDim = Math.max(img.width || 1, img.height || 1);
+        const scale = maxDim > 4096 ? Math.max(1, Math.min(2, 8192 / maxDim)) : 2;
         const canvas = document.createElement('canvas');
-        canvas.width = Math.ceil(img.width * 2);
-        canvas.height = Math.ceil(img.height * 2);
+        canvas.width = Math.ceil(img.width * scale);
+        canvas.height = Math.ceil(img.height * scale);
         const ctx = canvas.getContext('2d');
-        ctx.scale(2, 2);
+        ctx.fillStyle = activePreset.colors.bg || '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.scale(scale, scale);
         ctx.drawImage(img, 0, 0);
         URL.revokeObjectURL(url);
         canvas.toBlob((blob) => { if (blob) downloadBlob(blob, baseName + '.png'); showToast('PNG downloaded (' + activePreset.label + ')'); }, 'image/png');

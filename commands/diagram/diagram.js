@@ -365,6 +365,12 @@ export async function runDiagramCommand(options = {}, projectRoot, deps = {}) {
     return false;
   }
 
+  const excludeList = typeof options.exclude === 'string'
+    ? options.exclude.split(',').map((s) => s.trim()).filter(Boolean)
+    : Array.isArray(options.exclude)
+      ? options.exclude.map((s) => String(s).trim()).filter(Boolean)
+      : [];
+
   const filterOpts = {
     view: options.view || null,
     component: options.component || null,
@@ -372,7 +378,9 @@ export async function runDiagramCommand(options = {}, projectRoot, deps = {}) {
     depth,
     hideServices: Boolean(options.hideServices),
     hideVisual: Boolean(options.hideVisual),
-    includeLazy: options.lazy !== false
+    includeLazy: options.lazy !== false,
+    includeInternal: Boolean(options.includeTests || options.includeInternal),
+    exclude: excludeList
   };
 
   let sliced;
@@ -443,9 +451,16 @@ export async function runDiagramCommand(options = {}, projectRoot, deps = {}) {
 
   if (format === 'svg' || format === 'drawio' || format === 'excalidraw') {
     const computed = computeLayout(sliced, { direction: layout, cornerRadius: activePreset.cornerRadius });
+    const filterBits = [`${sliced.nodes.length} nodes`, `${sliced.edges.length} edges`, `Layout: ${layout}`];
+    if (filterOpts.hideServices) filterBits.push('Services: hidden');
+    if (filterOpts.hideVisual) filterBits.push('Visual: hidden');
+    if (!filterOpts.includeLazy) filterBits.push('Lazy: hidden');
+    if (Number.isFinite(depth)) filterBits.push(`Depth <= ${depth}`);
+    if (excludeList.length) filterBits.push(`Excluded: ${excludeList.join(', ')}`);
     const exportMeta = {
       projectName: fullGraph.meta.projectName,
-      title: `${fullGraph.meta.projectName} · ${sliced.scope.label}`
+      title: `${fullGraph.meta.projectName} · ${sliced.scope.label}`,
+      filterSummary: filterBits.join(' · ')
     };
     const content = format === 'svg'
       ? exportStandaloneSvg(computed, activePreset, exportMeta)
@@ -489,7 +504,9 @@ export async function runDiagramCommand(options = {}, projectRoot, deps = {}) {
     depth: Number.isFinite(depth) ? depth : 0,
     hideServices: Boolean(options.hideServices),
     hideVisual: Boolean(options.hideVisual),
-    includeLazy: options.lazy !== false
+    includeLazy: options.lazy !== false,
+    includeInternal: Boolean(options.includeTests || options.includeInternal),
+    exclude: excludeList
   });
 
   const slug = String(fullGraph.meta.projectName || 'slice-app').replace(/[^a-z0-9-_]+/gi, '-').toLowerCase();

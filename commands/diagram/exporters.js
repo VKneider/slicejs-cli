@@ -57,6 +57,164 @@ function formatKbShort(bytes) {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+function truncateLabel(text, maxChars) {
+  const s = String(text ?? '');
+  return s.length > maxChars ? `${s.slice(0, Math.max(1, maxChars - 1))}…` : s;
+}
+
+/**
+ * Theme-aware preset resolver (zero imports so it works identically in Node CLI
+ * and when inlined into the standalone browser viewers).
+ */
+export function resolvePresetForExport(preset, theme, allPresets = null) {
+  if (!preset) return preset;
+  const targetTheme = theme === 'light' ? 'light' : (theme === 'dark' ? 'dark' : preset.theme);
+  if (preset.theme === targetTheme) return preset;
+
+  const lightPalette = allPresets?.['slice-minimal']?.colors || {
+    bg: '#f6fafc',
+    gridMinor: 'rgba(14, 116, 144, 0.065)',
+    gridMajor: 'rgba(14, 116, 144, 0.13)',
+    surface: '#ffffff',
+    surfaceRaised: '#ebf3f7',
+    border: '#c8dce6',
+    text: '#0f212d',
+    textMuted: '#4a6577',
+    edge: '#8da9ba',
+    route: { fill: '#e3f4f9', stroke: '#0e7490', text: '#0e7490' },
+    shell: { fill: '#edf7fc', stroke: '#0284c7', text: '#0f212d', dashed: true },
+    component: { fill: '#ffffff', stroke: '#0e7490', text: '#0f212d' },
+    visual: { fill: '#f3f7fa', stroke: '#9ab4c4', text: '#2c4454' },
+    service: { fill: '#e8f7f4', stroke: '#0f766e', text: '#0f212d', double: true },
+    dynamic: { fill: '#fef7e6', stroke: '#d97706', text: '#92400e', dashed: true },
+    event: { fill: '#e3f4f9', stroke: '#0e7490', text: '#0e7490' },
+    emitter: { fill: '#edf7fc', stroke: '#0284c7', text: '#0f212d' },
+    listener: { fill: '#e8f7f4', stroke: '#0f766e', text: '#0f212d' },
+    both: { fill: '#f3f7fa', stroke: '#5c7a8c', text: '#0f212d' },
+    cycle: '#dc2626'
+  };
+
+  const darkPalette = allPresets?.['slice-engineering']?.colors || {
+    bg: '#09141b',
+    gridMinor: 'rgba(56, 198, 244, 0.06)',
+    gridMajor: 'rgba(56, 198, 244, 0.12)',
+    surface: '#10202b',
+    surfaceRaised: '#182d3c',
+    border: '#244054',
+    text: '#ecf5f9',
+    textMuted: '#8ba8ba',
+    edge: '#4b6c82',
+    route: { fill: '#0d2736', stroke: '#38c6f4', text: '#38c6f4' },
+    shell: { fill: '#112a3a', stroke: '#22a6d4', text: '#ecf5f9', dashed: false },
+    component: { fill: '#10202b', stroke: '#22a6d4', text: '#ecf5f9' },
+    visual: { fill: '#0d1b24', stroke: '#6e94aa', text: '#cfe2ed' },
+    service: { fill: '#0c2627', stroke: '#14b8a6', text: '#ecf5f9', double: false },
+    dynamic: { fill: '#261e0f', stroke: '#f59e0b', text: '#fcd34d', dashed: true },
+    event: { fill: '#0d2736', stroke: '#38c6f4', text: '#38c6f4' },
+    emitter: { fill: '#112a3a', stroke: '#22a6d4', text: '#ecf5f9' },
+    listener: { fill: '#0c2627', stroke: '#14b8a6', text: '#ecf5f9' },
+    both: { fill: '#0d1b24', stroke: '#6e94aa', text: '#ecf5f9' },
+    cycle: '#ef4444'
+  };
+
+  if (preset.id === 'slice-engineering' && targetTheme === 'light') {
+    return {
+      ...preset,
+      theme: 'light',
+      colors: {
+        ...lightPalette,
+        gridMinor: 'rgba(14, 116, 144, 0.065)',
+        gridMajor: 'rgba(14, 116, 144, 0.13)',
+        shell: { ...lightPalette.shell, dashed: true },
+        service: { ...lightPalette.service, double: true }
+      }
+    };
+  }
+  if (preset.id === 'slice-minimal' && targetTheme === 'dark') {
+    return {
+      ...preset,
+      theme: 'dark',
+      colors: {
+        ...darkPalette,
+        gridMinor: 'transparent',
+        gridMajor: 'transparent',
+        shell: { ...darkPalette.shell, dashed: false },
+        service: { ...darkPalette.service, double: false }
+      }
+    };
+  }
+  return preset;
+}
+
+/**
+ * Deterministic PRNG + organic hand-drawn SVG path generators for the
+ * Excalidraw-inspired `sketch-board` preset (zero dependencies).
+ */
+function createSeededRng(seedStr) {
+  let s = hashInt(seedStr);
+  return () => {
+    s = (s + 0x6D2B79F5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function r1Svg(n) {
+  return Math.round(n * 10) / 10;
+}
+
+function sketchLineSegment(x1, y1, x2, y2, rng, rough = 1.35) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 6) return `M ${r1Svg(x1)} ${r1Svg(y1)} L ${r1Svg(x2)} ${r1Svg(y2)}`;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const amp = Math.min(2.4, Math.max(0.6, len * 0.012)) * rough;
+  const j = () => (rng() - 0.5) * 1.4 * rough;
+  const mx = (x1 + x2) / 2 + nx * (rng() - 0.5) * 2 * amp;
+  const my = (y1 + y2) / 2 + ny * (rng() - 0.5) * 2 * amp;
+  return `M ${r1Svg(x1 + j())} ${r1Svg(y1 + j())} Q ${r1Svg(mx)} ${r1Svg(my)} ${r1Svg(x2 + j())} ${r1Svg(y2 + j())}`;
+}
+
+export function sketchRectStrokePath(x, y, w, h, seed, passes = 2) {
+  const rng = createSeededRng(`rect:${seed}`);
+  const parts = [];
+  for (let p = 0; p < passes; p++) {
+    const rough = p === 0 ? 1.15 : 0.75;
+    parts.push(
+      sketchLineSegment(x, y, x + w, y, rng, rough),
+      sketchLineSegment(x + w, y, x + w, y + h, rng, rough),
+      sketchLineSegment(x + w, y + h, x, y + h, rng, rough),
+      sketchLineSegment(x, y + h, x, y, rng, rough)
+    );
+  }
+  return parts.join(' ');
+}
+
+export function sketchPolylinePath(points, seed) {
+  if (!Array.isArray(points) || points.length < 2) return '';
+  const rng = createSeededRng(`edge:${seed}`);
+  const parts = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) continue;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const bow = Math.min(2.0, Math.max(0.5, len * 0.01)) * (rng() - 0.5) * 2;
+    const mx = (a.x + b.x) / 2 + nx * bow;
+    const my = (a.y + b.y) / 2 + ny * bow;
+    if (i === 0) parts.push(`M ${r1Svg(a.x)} ${r1Svg(a.y)}`);
+    parts.push(`Q ${r1Svg(mx)} ${r1Svg(my)} ${r1Svg(b.x)} ${r1Svg(b.y)}`);
+  }
+  return parts.join(' ');
+}
+
 // ============================================================================
 // 1. Draw.io / diagrams.net Native XML (.drawio)
 // ============================================================================
@@ -386,11 +544,34 @@ export function exportExcalidrawJson(layout, preset, meta = {}) {
 // ============================================================================
 
 export function exportStandaloneSvg(layout, preset, meta = {}) {
-  const c = preset.colors;
-  const headerH = meta.title ? 40 : 0;
-  const w = Math.max(320, Math.ceil(layout.width));
-  const h = Math.max(180, Math.ceil(layout.height + headerH));
-  const isMinimal = preset.style === 'minimal';
+  const activePreset = resolvePresetForExport(preset, meta.theme, meta.allPresets);
+  const c = activePreset.colors;
+  const hasSubtitle = Boolean(meta.filterSummary);
+  const headerH = meta.title ? (hasSubtitle ? 58 : 44) : 0;
+
+  // Build legend items only for kinds actually present in the exported layout
+  const presentKinds = new Set((layout.nodes || []).map((n) => n.kind));
+  const legendDefs = [
+    { kind: 'route', label: 'Route', pill: true },
+    { kind: 'shell', label: 'MultiRoute Shell', dashed: true },
+    { kind: 'component', label: 'Component' },
+    { kind: 'visual', label: 'Visual UI' },
+    { kind: 'service', label: 'Service', double: true },
+    { kind: 'dynamic', label: 'Dynamic', dashed: true },
+    { kind: 'event', label: 'Event', pill: true },
+    { kind: 'emitter', label: 'Emitter' },
+    { kind: 'listener', label: 'Listener' },
+    { kind: 'both', label: 'Emitter + Listener' }
+  ].filter((item) => presentKinds.has(item.kind));
+  const showLegend = legendDefs.length > 0 && meta.legend !== false;
+  const footerH = showLegend ? 42 : 0;
+
+  const w = Math.max(460, Math.ceil(layout.width));
+  const h = Math.max(200, Math.ceil(layout.height + headerH + footerH));
+  const isMinimal = activePreset.style === 'minimal';
+  const isSketch = Boolean(activePreset.sketch);
+  const isBlueprint = activePreset.id === 'blueprint-cad';
+  const hasShadow = Boolean(activePreset.shadow);
 
   // Unique arrow marker per color used in edges
   const usedColors = new Map();
@@ -398,90 +579,141 @@ export function exportStandaloneSvg(layout, preset, meta = {}) {
     if (!usedColors.has(color)) usedColors.set(color, `arr-${usedColors.size}`);
     return `url(#${usedColors.get(color)})`;
   };
-  for (const e of layout.edges) markerIdFor(edgeColorFor(preset, e));
+  for (const e of layout.edges) markerIdFor(edgeColorFor(activePreset, e));
 
   const markersSvg = [...usedColors.entries()].map(([color, id]) => (
     `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">` +
-    `<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${color}" />` +
+    (isSketch
+      ? `<path d="M 1.5 1.8 L 8.8 5 L 1.5 8.2" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />`
+      : `<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${color}" />`) +
     `</marker>`
   )).join('\n    ');
 
-  const gridDefs = preset.grid
-    ? `<pattern id="grid-minor" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M 24 0 L 0 0 0 24" fill="none" stroke="${c.gridMinor}" stroke-width="1" /></pattern>
-    <pattern id="grid-major" width="120" height="120" patternUnits="userSpaceOnUse"><rect width="120" height="120" fill="url(#grid-minor)" /><path d="M 120 0 L 0 0 0 120" fill="none" stroke="${c.gridMajor}" stroke-width="1" /></pattern>`
+  const shadowDef = hasShadow
+    ? `<filter id="card-shadow" x="-8%" y="-12%" width="118%" height="132%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#0f172a" flood-opacity="0.12" /></filter>`
     : '';
 
-  const gridRect = preset.grid ? `<rect width="${w}" height="${h}" fill="url(#grid-major)" />` : '';
+  const gridStep = activePreset.id === 'drawio-classic' ? 16 : 24;
+  const gridMajorStep = gridStep * 5;
+  const gridDefs = activePreset.grid
+    ? `<pattern id="grid-minor" width="${gridStep}" height="${gridStep}" patternUnits="userSpaceOnUse"><path d="M ${gridStep} 0 L 0 0 0 ${gridStep}" fill="none" stroke="${c.gridMinor}" stroke-width="1" /></pattern>
+    <pattern id="grid-major" width="${gridMajorStep}" height="${gridMajorStep}" patternUnits="userSpaceOnUse"><rect width="${gridMajorStep}" height="${gridMajorStep}" fill="url(#grid-minor)" /><path d="M ${gridMajorStep} 0 L 0 0 0 ${gridMajorStep}" fill="none" stroke="${c.gridMajor}" stroke-width="1" /></pattern>`
+    : '';
+
+  const gridRect = activePreset.grid ? `<rect width="${w}" height="${h}" fill="url(#grid-major)" />` : '';
+
+  const blueprintFrame = isBlueprint
+    ? `<rect x="10" y="10" width="${w - 20}" height="${h - 20}" fill="none" stroke="${c.border}" stroke-width="1" stroke-opacity="0.7" />` +
+      `<path d="M 10 24 L 10 10 L 24 10 M ${w - 24} 10 L ${w - 10} 10 L ${w - 10} 24 M 10 ${h - 24} L 10 ${h - 10} L 24 ${h - 10} M ${w - 24} ${h - 10} L ${w - 10} ${h - 10} L ${w - 10} ${h - 24}" fill="none" stroke="${c.route.stroke}" stroke-width="1.8" />`
+    : '';
 
   const headerSvg = meta.title
-    ? `<g transform="translate(20, 14)">
-      <text x="0" y="14" font-family='${preset.fontFamily}' font-size="13" font-weight="700" fill="${c.text}">${escapeXml(meta.title)}</text>
-      <text x="${w - 40}" y="14" text-anchor="end" font-family='${preset.monoFont}' font-size="10.5" fill="${c.textMuted}">Slice.js · ${escapeXml(preset.label)}</text>
+    ? `<g transform="translate(22, 16)">
+      <text x="0" y="14" font-family='${activePreset.fontFamily}' font-size="14" font-weight="700" fill="${c.text}">${escapeXml(meta.title)}</text>
+      ${hasSubtitle ? `<text x="0" y="31" font-family='${activePreset.monoFont}' font-size="10.5" fill="${c.textMuted}">${escapeXml(meta.filterSummary)}</text>` : ''}
+      <text x="${w - 44}" y="14" text-anchor="end" font-family='${activePreset.monoFont}' font-size="10.5" fill="${c.textMuted}">Slice.js · ${escapeXml(activePreset.label)}</text>
+      <line x1="0" y1="${headerH - 18}" x2="${w - 44}" y2="${headerH - 18}" stroke="${c.border}" stroke-opacity="0.55" stroke-width="1" />
     </g>`
     : '';
 
   const groupsSvg = (layout.groups || []).map((g) => (
-    `<rect x="${g.x}" y="${g.y}" width="${g.width}" height="${g.height}" rx="${Math.max(4, preset.cornerRadius)}" fill="${c.shell.fill}" fill-opacity="0.22" stroke="${c.shell.stroke}" stroke-opacity="0.45" ${isMinimal ? '' : 'stroke-dasharray="5 4"'} stroke-width="1.1" />` +
-    `<text x="${g.x + 10}" y="${g.y + 17}" font-family='${preset.monoFont}' font-size="10.5" font-weight="600" fill="${c.shell.stroke}">${escapeXml(g.label)}</text>`
+    `<rect x="${g.x}" y="${g.y}" width="${g.width}" height="${g.height}" rx="${Math.max(4, activePreset.cornerRadius)}" fill="${c.shell.fill}" fill-opacity="0.22" stroke="${c.shell.stroke}" stroke-opacity="0.45" ${isMinimal ? '' : 'stroke-dasharray="5 4"'} stroke-width="1.1" />` +
+    `<text x="${g.x + 10}" y="${g.y + 17}" font-family='${activePreset.monoFont}' font-size="10.5" font-weight="600" fill="${c.shell.stroke}">${escapeXml(g.label)}</text>`
   )).join('\n    ');
 
   const edgesSvg = layout.edges.map((e) => {
-    const color = edgeColorFor(preset, e);
+    const color = edgeColorFor(activePreset, e);
     const dash = isDashedEdge(e) ? ' stroke-dasharray="5 4"' : '';
-    const sw = e.isCycle ? 2.2 : (e.kind === 'route' ? 1.9 : (isMinimal ? 1.25 : 1.5));
+    const sw = e.isCycle ? 2.2 : (e.kind === 'route' ? 1.9 : (isSketch ? 1.65 : (isMinimal ? 1.25 : 1.5)));
+    const pathD = isSketch && Array.isArray(e.points) && e.points.length >= 2
+      ? sketchPolylinePath(e.points, e.id)
+      : e.svgPath;
     let lbl = '';
     const text = e.isCycle ? 'cycle' : (!isMinimal ? (e.label || '') : '');
     if (text && e.labelPos) {
-      const short = text.length > 24 ? `${text.slice(0, 23)}…` : text;
+      const short = truncateLabel(text, 24);
       const lw = Math.max(36, short.length * 6.2 + 12);
       lbl = `<rect x="${e.labelPos.x - lw / 2}" y="${e.labelPos.y - 9}" width="${lw}" height="18" rx="4" fill="${c.surface}" stroke="${c.border}" stroke-width="1" />` +
-        `<text x="${e.labelPos.x}" y="${e.labelPos.y + 3.5}" text-anchor="middle" font-family='${preset.monoFont}' font-size="10" fill="${c.textMuted}">${escapeXml(short)}</text>`;
+        `<text x="${e.labelPos.x}" y="${e.labelPos.y + 3.5}" text-anchor="middle" font-family='${activePreset.monoFont}' font-size="10" fill="${c.textMuted}">${escapeXml(short)}</text>`;
     }
-    return `<path d="${e.svgPath}" fill="none" stroke="${color}" stroke-width="${sw}"${dash} marker-end="${markerIdFor(color)}" />${lbl}`;
+    return `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dash} marker-end="${markerIdFor(color)}" />${lbl}`;
   }).join('\n    ');
 
   const nodesSvg = layout.nodes.map((n) => {
-    const nc = nodeColorsFor(preset, n.kind);
+    const nc = nodeColorsFor(activePreset, n.kind);
     const isPill = n.kind === 'route' || n.kind === 'event';
-    const rx = isPill ? n.height / 2 : preset.cornerRadius;
-    const sw = isPill ? 1.8 : (isMinimal ? 1.1 : 1.4);
+    const rx = isPill ? n.height / 2 : activePreset.cornerRadius;
+    const sw = isPill ? 1.8 : (isSketch ? 1.5 : (isMinimal ? 1.1 : 1.4));
     const dash = nc.dashed && !isMinimal ? ' stroke-dasharray="6 3"' : (n.kind === 'dynamic' ? ' stroke-dasharray="4 3"' : '');
-    const accent = !isPill && !isMinimal
+    const accent = !isPill && !isMinimal && !isSketch
       ? `<rect x="${n.x + 6}" y="${n.y + 8}" width="4" height="${n.height - 16}" rx="2" fill="${nc.stroke}" />`
       : '';
-    const innerFrame = !isMinimal && nc.double
+    const innerFrame = !isMinimal && !isSketch && nc.double
       ? `<rect x="${n.x + 3.5}" y="${n.y + 3.5}" width="${n.width - 7}" height="${n.height - 7}" rx="${Math.max(2, rx - 2)}" fill="none" stroke="${nc.stroke}" stroke-opacity="0.4" stroke-width="1" />`
       : '';
-    const textX = isPill ? n.x + n.width / 2 : (isMinimal ? n.x + 14 : n.x + 18);
+    const textX = isPill ? n.x + n.width / 2 : (isMinimal || isSketch ? n.x + 14 : n.x + 18);
     const anchor = isPill ? 'middle' : 'start';
     const titleY = isPill ? n.y + n.height / 2 + 4.5 : n.y + 24;
-    const titleFont = isPill ? preset.monoFont : preset.fontFamily;
-    const sizeTxt = !isMinimal && n.codeSize > 0 ? ` · ${formatKbShort(n.codeSize)}` : '';
-    const sub = !isPill && n.sublabel
-      ? `<text x="${textX}" y="${n.y + 42}" font-family='${isMinimal ? preset.fontFamily : preset.monoFont}' font-size="10" fill="${c.textMuted}">${escapeXml(n.sublabel + sizeTxt)}</text>`
+    const titleFont = isPill ? activePreset.monoFont : activePreset.fontFamily;
+    const maxTitleChars = Math.max(12, Math.floor((n.width - 28) / 7.4));
+    const maxSubChars = Math.max(16, Math.floor((n.width - 26) / 6.0));
+    const titleStr = truncateLabel(n.label, maxTitleChars);
+    const sizeTxt = !isMinimal && !isSketch && n.codeSize > 0 ? ` · ${formatKbShort(n.codeSize)}` : '';
+    const subStr = n.sublabel ? truncateLabel(`${n.sublabel}${sizeTxt}`, maxSubChars) : '';
+    const sub = !isPill && subStr
+      ? `<text x="${textX}" y="${n.y + 42}" font-family='${isMinimal || isSketch ? activePreset.fontFamily : activePreset.monoFont}' font-size="10" fill="${c.textMuted}">${escapeXml(subStr)}</text>`
       : '';
 
+    const filterAttr = hasShadow ? ' filter="url(#card-shadow)"' : '';
+    const boxMarkup = isSketch && !isPill
+      ? `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" fill="${nc.fill}" stroke="none" />` +
+        `<path d="${sketchRectStrokePath(n.x, n.y, n.width, n.height, n.id, 2)}" fill="none" stroke="${nc.stroke}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dash} />`
+      : `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" fill="${nc.fill}" stroke="${nc.stroke}" stroke-width="${sw}"${dash}${filterAttr} />`;
+
     return `<g>` +
-      `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" fill="${nc.fill}" stroke="${nc.stroke}" stroke-width="${sw}"${dash} />` +
-      `${accent}${innerFrame}` +
-      `<text x="${textX}" y="${titleY}" text-anchor="${anchor}" font-family='${titleFont}' font-size="12.5" font-weight="600" fill="${nc.text}">${escapeXml(n.label)}</text>` +
+      `${boxMarkup}${accent}${innerFrame}` +
+      `<text x="${textX}" y="${titleY}" text-anchor="${anchor}" font-family='${titleFont}' font-size="12.5" font-weight="600" fill="${nc.text}">${escapeXml(titleStr)}</text>` +
       `${sub}</g>`;
   }).join('\n    ');
+
+  let footerSvg = '';
+  if (showLegend) {
+    const fy = h - footerH + 14;
+    let lx = 22;
+    const items = legendDefs.map((item) => {
+      const nc = nodeColorsFor(activePreset, item.kind);
+      const swRx = item.pill ? 6 : Math.min(3, activePreset.cornerRadius);
+      const dash = item.dashed ? ' stroke-dasharray="3 2"' : '';
+      const out = `<g transform="translate(${lx}, ${fy})">` +
+        `<rect x="0" y="0" width="12" height="12" rx="${swRx}" fill="${nc.fill}" stroke="${nc.stroke}" stroke-width="1.5"${dash} />` +
+        `<text x="18" y="9.5" font-family='${activePreset.fontFamily}' font-size="11" fill="${c.textMuted}">${escapeXml(item.label)}</text>` +
+        `</g>`;
+      lx += 34 + item.label.length * 6.5;
+      return out;
+    });
+    footerSvg = `<g>` +
+      `<line x1="22" y1="${h - footerH + 2}" x2="${w - 22}" y2="${h - footerH + 2}" stroke="${c.border}" stroke-opacity="0.45" stroke-width="1" />` +
+      items.join('') +
+      `</g>`;
+  }
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${escapeXml(meta.title || 'Slice.js Architecture Diagram')}">
   <defs>
+    ${shadowDef}
     ${gridDefs}
     ${markersSvg}
   </defs>
   <rect width="${w}" height="${h}" fill="${c.bg}" />
   ${gridRect}
+  ${blueprintFrame}
   ${headerSvg}
   <g transform="translate(0, ${headerH})">
     ${groupsSvg}
     ${edgesSvg}
     ${nodesSvg}
   </g>
+  ${footerSvg}
 </svg>
 `;
 }

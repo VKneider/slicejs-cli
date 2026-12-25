@@ -632,6 +632,9 @@ svg#diagram-svg { width: 100%; height: 100%; display: block; user-select: none; 
 :root[data-style="minimal"] .node-sub { font-family: var(--font-sans); font-size: 10.5px; opacity: 0.78; }
 :root[data-style="minimal"] .edge-path { stroke-width: 1.25; }
 :root[data-style="minimal"] .group-rect { stroke-dasharray: none; fill-opacity: 0.14; stroke-opacity: 0.2; }
+:root[data-preset="drawio-classic"] .node-box { filter: drop-shadow(0 2px 3px rgba(15, 23, 42, 0.10)); }
+:root[data-preset="sketch-board"] .node-sketch-stroke { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+:root[data-preset="sketch-board"] .edge-path { stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.65; }
 
 .hud-bottom-left { position: absolute; left: 14px; bottom: 14px; display: flex; flex-direction: column; gap: 6px; z-index: 15; }
 .zoom-bar, .legend-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-sm); }
@@ -719,8 +722,9 @@ ${GENERATED_MARKER}
     <select id="preset-select" class="ctrl-select" title="Visual &amp; export preset">
       <option value="slice-engineering">Slice Engineering</option>
       <option value="slice-minimal">Slice Minimal</option>
-      <option value="blueprint-cad">Blueprint CAD</option>
+      <option value="drawio-classic">Draw.io Classic</option>
       <option value="sketch-board">Sketch Board</option>
+      <option value="blueprint-cad">Blueprint CAD</option>
       <option value="monochrome-print">Monochrome Print</option>
     </select>
 
