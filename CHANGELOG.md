@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.9.1] - 2026-12-25
+
+### Added
+
+- **Draw.io Classic visual preset (`drawio-classic`):** clean diagrams.net-style paper grid, soft card shadows, and classic pastel semantic fills across live HTML, SVG, PNG, and declarative exports.
+- **Excalidraw-inspired hand-drawn SVG strokes for `sketch-board`:** deterministic zero-dependency double-pass sketchy borders and organic connectors rendered identically in the live HTML viewer and exported SVG/PNG images.
+- **Test-harness & custom node/route exclusion:** internal test-harness routes and components (e.g. `/__test`, `TestHarness`) are automatically excluded by default (`--include-tests` CLI flag and conditional `Tests` toolbar toggle to opt in). Added `--exclude <items>` CLI flag plus interactive **Hide from diagram** (inspector button or `Shift+Click`) with a **Hidden (N)** restore drawer.
+- **Export header & legend:** standalone SVG and PNG exports now include a header with the active filter summary and a compact category legend covering only visible node kinds.
+
+### Fixed
+
+- **Readable aspect ratios on large apps (`layoutEngine.js`):** added weakly-connected component 2D shelf packing and dense-layer aligned-column sub-row folding with collision-free orthogonal alleys so full-app diagrams no longer sprawl into ultra-wide unreadable strips.
+- **Strict WYSIWYG browser exports:** SVG, PNG, Draw.io, Excalidraw, D2, Mermaid, and JSON exports now always reflect every active filter, hidden route/node, collapsed subtree, preset, and Dark/Light theme toggle currently shown on screen (with opaque HiDPI PNG scaling).
+
 ## [4.9.0] - 2026-12-24
 
 ### Added
@@ -541,7 +555,8 @@ scripts keep working.
 - **`slice update` / `slice upgrade` commands**: Removed from CLI and documentation.
 - **`postinstall` lifecycle hook**: `post.js` deleted, `"postinstall"` script removed from `package.json`.
 
-[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.9.0...HEAD
+[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.9.1...HEAD
+[4.9.1]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.1
 [4.9.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.0
 [4.8.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.8.0
 [4.7.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.7.0
