@@ -7,6 +7,7 @@ import Print from '../Print.js';
 import { reportAgenticError, reportCommandGate } from '../utils/DiagnosticReporter.js';
 import { componentTagFromSource, findUnscopedSelectors } from '../utils/cssScope.js';
 import { auditComponentDetails } from '../utils/componentAudit.js';
+import { checkHiddenOverriddenByDisplay, checkNativeInternalLinks } from '../utils/audit/cssHtmlRules.js';
 import { getConfigPath, getComponentsJsPath, joinRoot } from '../utils/PathHelper.js';
 import {
   describeSyntaxError,
@@ -2018,8 +2019,18 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
       });
     }
 
-    // Lifecycle & DOM-clear safety conventions statically visible via AST.
-    const lifecycle = auditComponentDetails(source);
+    // Lifecycle, security & DOM-clear safety conventions statically visible via AST.
+    const isRegistryCategory = REGISTRY_CATEGORIES.has(category);
+    const htmlFile = path.join(path.dirname(componentFile), `${componentName}.html`);
+    const relHtmlFile = toPosixRelative(projectRoot, htmlFile);
+    const hasHtmlTemplate = await fs.pathExists(htmlFile);
+    const htmlSource = hasHtmlTemplate ? await fs.readFile(htmlFile, 'utf8') : '';
+
+    const lifecycle = auditComponentDetails(source, {
+      file: relComponentFile,
+      hasHtmlTemplate,
+      isRegistryComponent: isRegistryCategory
+    });
     componentAudits.set(componentName, {
       category,
       file: relComponentFile,
@@ -2029,6 +2040,17 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
       isShell: lifecycle.isShell,
       hasDynamicWork: lifecycle.hasDynamicWork
     });
+
+    for (const extra of lifecycle.extraFindings || []) {
+      warnings.push({
+        code: extra.code,
+        component: componentName,
+        file: extra.file || relComponentFile,
+        line: extra.line ?? null,
+        message: extra.message,
+        fix: extra.fix
+      });
+    }
 
     if (lifecycle.asyncBeforeDestroy) {
       warnings.push({
@@ -2080,16 +2102,51 @@ const validateComponentProps = async ({ projectRoot, includeCss = true }) => {
     const componentTag = componentTagFromSource(source);
     const cssFile = path.join(path.dirname(componentFile), `${componentName}.css`);
     const relCssFile = toPosixRelative(projectRoot, cssFile);
-    if (includeCss && componentTag && await fs.pathExists(cssFile)) {
-      const unscoped = findUnscopedSelectors(await fs.readFile(cssFile, 'utf8'), componentTag);
-      if (unscoped.length > 0) {
+    if (includeCss && await fs.pathExists(cssFile)) {
+      const cssSource = await fs.readFile(cssFile, 'utf8');
+      if (componentTag) {
+        const unscoped = findUnscopedSelectors(cssSource, componentTag);
+        if (unscoped.length > 0) {
+          warnings.push({
+            code: 'component.css-unscoped',
+            component: componentName,
+            file: relCssFile,
+            line: 1,
+            message: `${unscoped.length} CSS selector(s) are not scoped under <${componentTag}>: ${unscoped.slice(0, 2).join(', ')}${unscoped.length > 2 ? ', ...' : ''}. Component CSS is global: prefix them with the tag or :host.`,
+            fix: `Prefix selectors in ${relCssFile} with \`${componentTag}\` (or add \`/* slice:unscoped */\` if global styling is intentional).`
+          });
+        }
+      }
+
+      const hiddenIssues = checkHiddenOverriddenByDisplay({
+        jsSource: source,
+        cssSource,
+        htmlSource,
+        componentTag,
+        cssFile: relCssFile,
+        isRegistryComponent: isRegistryCategory
+      });
+      for (const issue of hiddenIssues) {
         warnings.push({
-          code: 'component.css-unscoped',
-          component: componentName,
-          file: relCssFile,
-          line: 1,
-          message: `${unscoped.length} CSS selector(s) are not scoped under <${componentTag}>: ${unscoped.slice(0, 2).join(', ')}${unscoped.length > 2 ? ', ...' : ''}. Component CSS is global: prefix them with the tag or :host.`,
-          fix: `Prefix selectors in ${relCssFile} with \`${componentTag}\` (or add \`/* slice:unscoped */\` if global styling is intentional).`
+          ...issue,
+          component: componentName
+        });
+      }
+    }
+
+    if (hasHtmlTemplate) {
+      const hasRoutesFile = await fs.pathExists(path.join(projectRoot, 'src', 'routes.js'));
+      const linkIssues = checkNativeInternalLinks({
+        htmlSource,
+        jsSource: source,
+        htmlFile: relHtmlFile,
+        hasRoutesFile,
+        isRegistryComponent: isRegistryCategory
+      });
+      for (const issue of linkIssues) {
+        warnings.push({
+          ...issue,
+          component: componentName
         });
       }
     }

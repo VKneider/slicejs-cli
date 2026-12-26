@@ -84,8 +84,18 @@ function rootAgentsTemplate({ projectRoot, packageJson, catalog }) {
 
 - Dev: \`${pm} dev\`
 - Build: \`${pm} build\`
+- Diagnostics: \`${pm} exec slice doctor\` (\`--format toon\` for coding agents, \`--fix --dry-run\` / \`--fix\` for deterministic repairs, \`rules\` / \`explain <code>\`)
 - Regenerate docs: \`${pm} exec slice docs generate\`
 - Check generated docs: \`${pm} exec slice docs check\`
+
+## Diagnostics & tooling boundaries
+
+| Layer | Owns |
+| --- | --- |
+| \`slice doctor\` (CLI) | Universal Slice invariants (config, registry, routes, AST lifecycle/XSS/CSS checks, server/events/tooling) and deterministic \`--fix\` repairs. |
+| \`slice-js-developer\` (skill) | Mental model, component selection, opinionated app modularization (\`audit-architecture.mjs\`, \`audit-native-elements.mjs\`), scaffolds, and upstream contribution drafts. |
+| \`slice lint\` / \`slice typecheck\` | Generic JS style/syntax (ESLint) and static prop/event type checking (\`tsc --noEmit\`). |
+| Project tests | Product- and domain-specific invariants (e.g. custom tour coverage, store names, E2E journeys). |
 
 ## Component categories
 

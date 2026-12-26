@@ -28,6 +28,30 @@ import { checkProject as checkTranslatorProject } from '../translator/scan.js';
 import { scanComponentCatalog } from '../utils/componentCatalog.js';
 import { checkAgents } from '../docs/agents.js';
 import { checkEventDocs } from '../docs/events.js';
+import {
+    checkOrphanComponentFolders,
+    checkUndeclaredEvents,
+    checkExpress5SendFile,
+    checkSkillVersionDrift,
+    checkGeneratedTypesPresence
+} from '../utils/audit/projectRules.js';
+import { RULE_CATALOG } from './ruleCatalog.js';
+import { runDoctorFixes, getFixer } from './fixers/index.js';
+import {
+    SUPPORTED_FORMATS,
+    resolveOutputFormat,
+    emitFormattedResult,
+    reportAgenticError
+} from '../utils/DiagnosticReporter.js';
+
+const CLI_VERSION = (() => {
+    try {
+        const pkgUrl = new URL('../../package.json', import.meta.url);
+        return JSON.parse(fs.readFileSync(pkgUrl, 'utf8')).version || '0.0.0';
+    } catch {
+        return '0.0.0';
+    }
+})();
 
 /**
  * Translator: is it configured, and does every key on the page exist in every locale?
@@ -126,13 +150,36 @@ async function checkSeoConfiguration() {
     });
 
     // The sitemap is a committed artifact, so a stale one is a deploy problem.
+    const seoFindings = [];
     if (manifest.sitemap !== false) {
         const sitemapFile = path.join(projectRoot, 'src', 'public', 'sitemap.xml');
         const origin = framework.normalizeOrigin(manifest.origin);
         if (!fs.existsSync(sitemapFile)) {
-            warnings.push('sitemap.xml is missing: run `slice seo sitemap`');
+            const msg = 'sitemap.xml is missing: run `slice seo sitemap`';
+            warnings.push(msg);
+            seoFindings.push({
+                severity: 'warning',
+                code: 'seo.sitemap-stale',
+                file: 'src/public/sitemap.xml',
+                line: null,
+                component: 'SEO',
+                prop: null,
+                message: 'src/public/sitemap.xml is missing.',
+                fix: 'Run "slice doctor --fix --only seo.sitemap-stale" or "slice seo sitemap --yes".'
+            });
         } else if (origin && fs.readFileSync(sitemapFile, 'utf8') !== framework.buildSitemap({ manifest, origin, translator })) {
-            warnings.push('sitemap.xml is out of date: run `slice seo sitemap`');
+            const msg = 'sitemap.xml is out of date: run `slice seo sitemap`';
+            warnings.push(msg);
+            seoFindings.push({
+                severity: 'warning',
+                code: 'seo.sitemap-stale',
+                file: 'src/public/sitemap.xml',
+                line: null,
+                component: 'SEO',
+                prop: null,
+                message: 'src/public/sitemap.xml is out of date relative to seo.json.',
+                fix: 'Run "slice doctor --fix --only seo.sitemap-stale" or "slice seo sitemap --yes".'
+            });
         }
     }
 
@@ -146,10 +193,24 @@ async function checkSeoConfiguration() {
     }
 
     if (warnings.length) {
+        for (const w of warnings) {
+            if (w.startsWith('sitemap.xml ')) continue;
+            seoFindings.push({
+                severity: 'warning',
+                code: 'doctor.seo',
+                file: 'seo.json',
+                line: null,
+                component: 'SEO',
+                prop: null,
+                message: w,
+                fix: 'Run "slice seo check" for the full list and fix seo.json.'
+            });
+        }
         return {
             warn: true,
             message: `origin ${manifest.origin}, ${routeCount} routes — ${warnings.length} warning(s): ${warnings[0]}`,
-            suggestion: warnings.length > 1 ? `${warnings[1]} (run \`slice seo check\` for the full list)` : undefined
+            suggestion: warnings.length > 1 ? `${warnings[1]} (run \`slice seo check\` for the full list)` : undefined,
+            findings: seoFindings
         };
     }
 
@@ -196,17 +257,20 @@ async function checkDirectoryStructure() {
             pass: true,
             message: 'Project structure (src/ and api/) exists'
         };
-    } else {
-        const missing = [];
-        if (!srcExists) missing.push('src/');
-        if (!apiExists) missing.push('api/');
+    }
 
+    if (srcExists && !apiExists) {
         return {
-            pass: false,
-            message: `Missing directories: ${missing.join(', ')}`,
-            suggestion: 'Run "slice init" to initialize your project'
+            pass: true,
+            message: 'Project structure (src/ — static or external-backend app, no api/)'
         };
     }
+
+    return {
+        pass: false,
+        message: 'Missing directories: src/',
+        suggestion: 'Run "slice init" to initialize your project'
+    };
 }
 
 /**
@@ -488,8 +552,14 @@ async function checkComponents() {
     }
 
     try {
-        const validation = await validateProject({ projectRoot: getProjectRoot(import.meta.url) });
+        const projectRoot = getProjectRoot(import.meta.url);
+        const validation = await validateProject({ projectRoot });
         const { blocking, advisory } = classifyValidation(validation);
+        const config = await fs.readJson(getConfigPath(import.meta.url)).catch(() => null);
+        const orphanFindings = await checkOrphanComponentFolders({ projectRoot, config });
+        if (orphanFindings.length > 0) {
+            advisory.push(...orphanFindings);
+        }
         const summary = `${validation.registeredCount} components, ${validation.routeCount} routes`;
 
         if (blocking.length > 0) {
@@ -532,23 +602,74 @@ async function checkComponents() {
  * so a syntax error there reached production as a 500.
  */
 async function checkServerEntry() {
-    const { serverErrors, hasServer } = await validateServerEntry({ projectRoot: getProjectRoot(import.meta.url) });
+    const projectRoot = getProjectRoot(import.meta.url);
+    const { serverErrors, hasServer } = await validateServerEntry({ projectRoot });
 
     if (!hasServer) return { pass: true, message: 'No api/index.js (static app)' };
-    if (serverErrors.length === 0) return { pass: true, message: 'api/index.js parses' };
+    if (serverErrors.length > 0) {
+        return {
+            message: `api/index.js does not parse: ${serverErrors[0].message.split('\n')[0]}`,
+            suggestion: 'Fix the syntax error: the deploy fails on the same file.',
+            findings: serverErrors.map((issue) => ({
+                severity: 'error',
+                code: issue.code || 'server.syntax-error',
+                file: issue.file || 'api/index.js',
+                line: issue.line ?? null,
+                component: 'api/index.js',
+                message: issue.message,
+                fix: issue.fix || 'Fix the syntax error in api/index.js.'
+            }))
+        };
+    }
 
+    const express5Findings = await checkExpress5SendFile({ projectRoot });
+    if (express5Findings.length > 0) {
+        return {
+            warn: true,
+            message: `${express5Findings.length} Express 5 compatibility warning(s) in api/`,
+            suggestion: express5Findings[0].fix,
+            findings: express5Findings
+        };
+    }
+
+    return { pass: true, message: 'api/index.js parses' };
+}
+
+/**
+ * Event registry: when a project opts into `slice.events.register(...)`,
+ * surface undeclared literal event names emitted or subscribed.
+ */
+async function checkEvents() {
+    const projectRoot = getProjectRoot(import.meta.url);
+    const findings = await checkUndeclaredEvents({ projectRoot });
+    if (findings.length === 0) {
+        return { pass: true, message: 'Event contracts valid (or opt-in registry not used)' };
+    }
     return {
-        message: `api/index.js does not parse: ${serverErrors[0].message.split('\n')[0]}`,
-        suggestion: 'Fix the syntax error: the deploy fails on the same file.',
-        findings: serverErrors.map((issue) => ({
-            severity: 'error',
-            code: issue.code || 'server.syntax-error',
-            file: issue.file || 'api/index.js',
-            line: issue.line ?? null,
-            component: 'api/index.js',
-            message: issue.message,
-            fix: issue.fix || 'Fix the syntax error in api/index.js.'
-        }))
+        warn: true,
+        message: `${findings.length} undeclared event(s): ${findings[0].component}`,
+        suggestion: findings[0].fix,
+        findings
+    };
+}
+
+/**
+ * Tooling hygiene: generated types presence and installed coding-agent skill alignment.
+ */
+async function checkTooling() {
+    const projectRoot = getProjectRoot(import.meta.url);
+    const findings = [
+        ...(await checkGeneratedTypesPresence({ projectRoot })),
+        ...(await checkSkillVersionDrift({ projectRoot }))
+    ];
+    if (findings.length === 0) {
+        return { pass: true, message: 'Generated types and agent skill alignment ok' };
+    }
+    return {
+        warn: true,
+        message: `${findings.length} tooling warning(s): ${findings[0].message}`,
+        suggestion: findings[0].fix,
+        findings
     };
 }
 
@@ -716,8 +837,23 @@ export {
     checkDependencies,
     checkComponents,
     checkServerEntry,
+    checkEvents,
+    checkTooling,
     checkExternalDependencies
 };
+
+function normalizeDoctorFinding(finding) {
+    return {
+        severity: finding.severity === 'error' ? 'error' : 'warning',
+        code: finding.code || 'doctor.issue',
+        file: finding.file ?? null,
+        line: finding.line ?? null,
+        component: finding.component ?? null,
+        prop: finding.prop ?? null,
+        message: finding.message || '',
+        fix: finding.fix ?? null
+    };
+}
 
 function collectDoctorFindings(results) {
     const blocking = [];
@@ -726,22 +862,24 @@ function collectDoctorFindings(results) {
     for (const r of results) {
         if (r.pass) continue;
         if (Array.isArray(r.findings) && r.findings.length > 0) {
-            for (const f of r.findings) {
+            for (const raw of r.findings) {
+                const f = normalizeDoctorFinding(raw);
                 if (f.severity === 'error') blocking.push(f);
                 else advisory.push(f);
             }
             continue;
         }
         const severity = r.warn ? 'warning' : 'error';
-        const fallback = {
+        const fallback = normalizeDoctorFinding({
             severity,
             code: `doctor.${r.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
             file: null,
             line: null,
             component: r.name,
+            prop: null,
             message: r.message,
             fix: r.suggestion || null
-        };
+        });
         if (severity === 'error') blocking.push(fallback);
         else advisory.push(fallback);
     }
@@ -749,9 +887,7 @@ function collectDoctorFindings(results) {
     return { blocking, advisory };
 }
 
-export default async function runDiagnostics(options = {}) {
-    const asJson = Boolean(options?.json);
-
+async function executeChecks() {
     const checks = [
         { name: 'Node.js Version', fn: checkNodeVersion },
         { name: 'Project Structure', fn: checkDirectoryStructure },
@@ -762,47 +898,106 @@ export default async function runDiagnostics(options = {}) {
         { name: 'Package Manager', fn: checkPackageManagerSetup },
         { name: 'Dependencies', fn: checkDependencies },
         { name: 'Components & Routes', fn: checkComponents },
+        { name: 'Events', fn: checkEvents },
         { name: 'Documentation', fn: checkDocumentation },
+        { name: 'Tooling', fn: checkTooling },
         { name: 'Server entry', fn: checkServerEntry },
         { name: 'External Dependencies', fn: checkExternalDependencies }
     ];
 
     const results = [];
-
     for (const check of checks) {
         const result = await check.fn();
         results.push({ ...result, name: check.name });
+    }
+    return results;
+}
+
+export default async function runDiagnostics(options = {}) {
+    let format;
+    try {
+        format = resolveOutputFormat({ format: options?.format, json: options?.json }, SUPPORTED_FORMATS);
+    } catch (error) {
+        return reportAgenticError({
+            command: 'slice doctor',
+            code: 'cli.invalid-format',
+            message: error.message,
+            fix: `Re-run with one of: --format ${SUPPORTED_FORMATS.join('|')}.`,
+            json: Boolean(options?.json)
+        });
+    }
+
+    const fixMode = Boolean(options?.fix);
+    const dryRun = Boolean(options?.dryRun);
+    const strict = Boolean(options?.strict);
+    const only = options?.only ?? null;
+    const projectRoot = getProjectRoot(import.meta.url);
+
+    let results = await executeChecks();
+    let { blocking, advisory } = collectDoctorFindings(results);
+    let fixReport = null;
+
+    if (fixMode) {
+        fixReport = await runDoctorFixes({
+            projectRoot,
+            findings: [...blocking, ...advisory],
+            dryRun,
+            only
+        });
+        if (!dryRun && fixReport.applied.length > 0) {
+            results = await executeChecks();
+            ({ blocking, advisory } = collectDoctorFindings(results));
+        }
     }
 
     const issues = results.filter(r => !r.pass && !r.warn).length;
     const warnings = results.filter(r => r.warn).length;
     const passed = results.filter(r => r.pass).length;
-    const { blocking, advisory } = collectDoctorFindings(results);
-    const nextSteps = buildAgenticNextSteps({ blocking, advisory, command: 'slice doctor' });
+    const allFindings = [...blocking, ...advisory];
+    const fixErrors = fixReport?.errors?.length || 0;
+    const ok = issues === 0 && (!strict || warnings === 0) && fixErrors === 0;
 
-    if (asJson) {
-        const payload = {
-            ok: issues === 0,
-            command: 'slice doctor',
-            summary: {
-                errors: blocking.length,
-                passed,
-                warnings,
-                failures: issues,
-                blockingFindings: blocking.length,
-                advisoryFindings: advisory.length
-            },
-            checks: results.map((r) => ({
-                name: r.name,
-                status: r.pass ? 'pass' : r.warn ? 'warn' : 'fail',
-                message: r.message,
-                suggestion: r.suggestion || null
-            })),
-            findings: [...blocking, ...advisory],
-            nextSteps
-        };
-        console.log(JSON.stringify(payload, null, 2));
-        if (issues > 0) process.exitCode = 1;
+    const nextSteps = buildAgenticNextSteps({ blocking, advisory, command: 'slice doctor' });
+    if (!fixMode) {
+        const fixableCount = allFindings.filter((f) => Boolean(getFixer(f.code))).length;
+        if (fixableCount > 0) {
+            nextSteps.unshift(
+                `Run "slice doctor --fix --dry-run" (or "slice doctor --fix") to automatically resolve ${fixableCount} deterministic finding(s).`
+            );
+        }
+    } else if (dryRun && (fixReport?.applied?.length || 0) > 0) {
+        nextSteps.unshift('Re-run "slice doctor --fix" (without --dry-run) to apply the planned fixes.');
+    }
+    if (allFindings.length > 0) {
+        nextSteps.push('Run "slice doctor explain <code>" to inspect any rule with examples and remediation details.');
+    }
+
+    const payload = {
+        ok,
+        command: fixMode ? (dryRun ? 'slice doctor --fix --dry-run' : 'slice doctor --fix') : 'slice doctor',
+        ...(strict ? { strict: true } : {}),
+        summary: {
+            errors: blocking.length,
+            passed,
+            warnings,
+            failures: issues,
+            blockingFindings: blocking.length,
+            advisoryFindings: advisory.length
+        },
+        ...(fixReport ? { fixReport } : {}),
+        checks: results.map((r) => ({
+            name: r.name,
+            status: r.pass ? 'pass' : r.warn ? 'warn' : 'fail',
+            message: r.message,
+            suggestion: r.suggestion || null
+        })),
+        findings: allFindings,
+        nextSteps
+    };
+
+    if (format !== 'text') {
+        emitFormattedResult({ format, payload, rules: RULE_CATALOG, version: CLI_VERSION });
+        if (!ok) process.exitCode = 1;
         return payload;
     }
 
@@ -847,19 +1042,37 @@ export default async function runDiagnostics(options = {}) {
         console.log(table.toString());
     }
 
+    if (fixReport) {
+        Print.newLine();
+        console.log(chalk.cyan.bold(`Fix report (${fixReport.dryRun ? 'dry-run' : 'applied'})`));
+        if (fixReport.applied.length === 0 && fixReport.skipped.length === 0 && fixReport.errors.length === 0) {
+            console.log('  No fixable findings matched.');
+        } else {
+            for (const item of fixReport.applied) {
+                const verb = fixReport.dryRun ? 'PLAN' : 'FIXED';
+                console.log(chalk.green(`  [${verb}] [${item.code}] ${item.file || 'project'}: ${item.action}`));
+            }
+            for (const item of fixReport.skipped) {
+                console.log(chalk.yellow(`  [SKIP] [${item.code}] ${item.file || 'project'}: ${item.reason}`));
+            }
+            for (const item of fixReport.errors) {
+                console.error(chalk.red(`  [ERR] [${item.code}] ${item.file || 'project'}: ${item.message}`));
+            }
+        }
+    }
+
     Print.newLine();
     Print.separator();
 
     const depsResult = results.find(r => r.name === 'Dependencies');
     if (depsResult && depsResult.warn && Array.isArray(depsResult.missing) && depsResult.missing.length > 0) {
-        const projectRoot = getProjectRoot(import.meta.url);
         const pm = resolvePackageManager(projectRoot).name;
         for (const pkg of depsResult.missing) {
             Print.info(`Missing: ${pkg}. Install with: ${installCommand(pm, `${pkg}@latest`)}`);
         }
     }
 
-    if (issues === 0 && warnings === 0) {
+    if (issues === 0 && warnings === 0 && fixErrors === 0) {
         Print.success('All checks passed');
         Print.info('Your Slice.js project is correctly configured');
     } else {
@@ -895,9 +1108,12 @@ export default async function runDiagnostics(options = {}) {
 
         Print.newLine();
 
-        if (issues > 0) {
+        if (issues > 0 || fixErrors > 0) {
             Print.warning('Fix the blocking findings above: they block "slice build" and would ship a broken project');
             // A diagnostic command that always exits 0 cannot gate a pipeline.
+            process.exitCode = 1;
+        } else if (strict && warnings > 0) {
+            Print.warning('Strict mode enabled (--strict): exiting with code 1 because advisory warnings are present');
             process.exitCode = 1;
         } else {
             Print.info('No blocking errors — warnings above are advisory and recommended to resolve');
@@ -905,5 +1121,5 @@ export default async function runDiagnostics(options = {}) {
     }
 
     Print.separator();
-    return { ok: issues === 0, blocking, advisory, nextSteps };
+    return { ok, blocking, advisory, nextSteps, ...(fixReport ? { fixReport } : {}) };
 }

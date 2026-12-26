@@ -13,7 +13,11 @@ slicejs-cli/
 │   ├── createComponent/               # slice component create
 │   ├── listComponents/                # slice component list
 │   ├── deleteComponent/                # slice component delete
-│   ├── doctor/doctor.js               # slice doctor
+│   ├── doctor/                        # slice doctor, doctor rules, doctor explain, --fix
+│   │   ├── doctor.js                  # orchestration & check runner
+│   │   ├── ruleCatalog.js             # single source of truth for all rule metadata
+│   │   ├── rulesCmd.js                # `slice doctor rules` and `slice doctor explain <code>`
+│   │   └── fixers/                    # extensible fixer registry (`astPatch`, `artifactFixers`, `astFixers`)
 │   ├── types/types.js                 # slice types generate
 │   ├── docs/                          # slice docs list/search/get/generate/check
 │   ├── diagram/                       # slice diagram (zero-dep Sugiyama layout, themes/presets, Draw.io/Excalidraw/SVG/D2/HTML exporters)
@@ -68,6 +72,19 @@ slicejs-cli/
 `commands/export/` is the static exporter. `export.js` is orchestration only;
 each host is a strategy preset in `hosts/*` (`id`, `spaMode`, `write`, `check`,
 `spaFallback`). See `docs/static-export.md` and `docs/host-rules-poc.md`.
+
+### Modular Diagnostics Architecture (`slice doctor` vs `slice-js-developer` skill)
+
+`slice doctor` is structured around decoupled registries so new rules, fixers, and output formats scale cleanly:
+- **Rule catalog:** `commands/doctor/ruleCatalog.js` (`RULE_CATALOG` + `registerRule`) — single source of truth for `rules`, `explain`, SARIF metadata, and contract-tested 1:1 parity with emitted codes.
+- **Rule evaluators:** `commands/utils/audit/{astUtils,componentRules,cssHtmlRules,projectRules}.js` — modular evaluators running over a single shared Babel AST parse per file.
+- **Deterministic fixers:** `commands/doctor/fixers/{astPatch,artifactFixers,astFixers,index}.js` — surgical AST offset patching (re-parsed before write) + in-process artifact fixers.
+- **Output formatters:** `commands/utils/formatters/{toon,sarif,markdown,index}.js` — zero-dep strategy registry shared via `DiagnosticReporter.js`.
+
+**Boundary rule (where a new check belongs):**
+- Put it in **`slice doctor`** when it is a **universal Slice invariant** (valid for every app, near-zero false positives via AST/CSS, catches real bugs/leaks/XSS/build drift, or has a deterministic `--fix`).
+- Keep it in **`slice-js-developer` skill** (`scripts/audit-architecture.mjs`, `audit-native-elements.mjs`, `codemod.mjs`, `contribute.mjs`) when it is **opinionated app architecture** (line-count limits, `*.view.js` / `src/lib/` purity, UI component preference over native HTML) or requires human/product judgment.
+- When an experimental skill rule proves universal and near-zero false positive, graduate it to `slice doctor` (AST-backed) and retire it from the skill script with an explicit redirect message.
 
 ## Testing System
 

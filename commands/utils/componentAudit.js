@@ -3,54 +3,26 @@
 // advisories: the app still runs, but cleanup or cached revisits will not
 // behave as the author expects.
 
-import { parse } from '@babel/parser';
-import traverse from '@babel/traverse';
+import {
+  parseJs,
+  traverseAst,
+  serializeExpr,
+  isEmptyStringNode,
+  isSliceBuildCallee,
+  isLineIgnored
+} from './audit/astUtils.js';
+import { runComponentRules } from './audit/componentRules.js';
 
 const DEAD_TEARDOWN_NAMES = new Set(['destroy', 'dispose', 'teardown']);
-const IGNORE_PRAGMA_RE = /slice-(?:audit|doctor):ignore(?:-file)?/i;
-
-function serializeExpr(node) {
-  if (!node) return null;
-  if (node.type === 'ThisExpression') return 'this';
-  if (node.type === 'Identifier') return node.name;
-  if (node.type === 'MemberExpression' && !node.computed) {
-    const obj = serializeExpr(node.object);
-    const prop = node.property?.name;
-    return obj && prop ? `${obj}.${prop}` : null;
-  }
-  return null;
-}
-
-function isEmptyStringNode(node) {
-  if (!node) return false;
-  if (node.type === 'StringLiteral') return node.value === '';
-  if (node.type === 'TemplateLiteral') {
-    return node.expressions.length === 0 && node.quasis.length === 1 && node.quasis[0].value.raw === '';
-  }
-  return false;
-}
-
-function isSliceBuildCallee(callee) {
-  if (!callee || callee.type !== 'MemberExpression' || callee.computed) return false;
-  if (callee.property?.name !== 'build') return false;
-  const obj = callee.object;
-  if (obj?.type === 'Identifier') return obj.name === 'slice';
-  return obj?.type === 'MemberExpression' && obj.property?.name === 'slice';
-}
-
-function isLineIgnored(lines, lineNumber) {
-  if (!lineNumber || lineNumber < 1) return false;
-  const head = lines.slice(0, 10).join('\n');
-  if (/slice-(?:audit|doctor):ignore-file/i.test(head)) return true;
-  const curr = lines[lineNumber - 1] || '';
-  const prev = lines[lineNumber - 2] || '';
-  return IGNORE_PRAGMA_RE.test(curr) || IGNORE_PRAGMA_RE.test(prev);
-}
 
 /**
  * Rich AST audit for a single component module.
  *
+ * Parses the source once and runs both the core lifecycle summary checks and
+ * the extensible modular component rules in `audit/componentRules.js`.
+ *
  * @param {string} source
+ * @param {{ file?: string, hasHtmlTemplate?: boolean, isRegistryComponent?: boolean }} [options]
  * @returns {{
  *   extendsHTMLElement: boolean,
  *   classLine: number|null,
@@ -63,10 +35,11 @@ function isLineIgnored(lines, lineNumber) {
  *   unsafeInnerHtmlClears: Array<{ target: string, line: number }>,
  *   hasUpdate: boolean,
  *   isShell: boolean,
- *   hasDynamicWork: boolean
+ *   hasDynamicWork: boolean,
+ *   extraFindings: Array<{ code: string, line: number|null, message: string, fix: string }>
  * }}
  */
-export function auditComponentDetails(source) {
+export function auditComponentDetails(source, options = {}) {
   const empty = {
     extendsHTMLElement: false,
     classLine: null,
@@ -79,12 +52,13 @@ export function auditComponentDetails(source) {
     unsafeInnerHtmlClears: [],
     hasUpdate: false,
     isShell: false,
-    hasDynamicWork: false
+    hasDynamicWork: false,
+    extraFindings: []
   };
 
   let ast;
   try {
-    ast = parse(source, { sourceType: 'module', plugins: ['classProperties'] });
+    ast = parseJs(source);
   } catch {
     return empty;
   }
@@ -106,9 +80,7 @@ export function auditComponentDetails(source) {
   const destroyedTargets = new Set();
   const rawInnerHtmlClears = [];
 
-  const visit = typeof traverse === 'function' ? traverse : traverse.default;
-
-  visit(ast, {
+  traverseAst(ast, {
     Class(pathRef) {
       if (pathRef.node.superClass?.name === 'HTMLElement') {
         extendsHTMLElement = true;
@@ -174,8 +146,8 @@ export function auditComponentDetails(source) {
       if (receiver !== 'window' && receiver !== 'document') return;
 
       // `{ once: true }` and `{ signal }` clean themselves up.
-      const options = pathRef.node.arguments?.[2];
-      if (options?.type !== 'ObjectExpression') {
+      const optionsArg = pathRef.node.arguments?.[2];
+      if (optionsArg?.type !== 'ObjectExpression') {
         addsWithoutOptions += 1;
         const line = pathRef.node.loc?.start?.line;
         if (line) globalListenerLines.push(line);
@@ -197,8 +169,15 @@ export function auditComponentDetails(source) {
     }
   });
 
+  const extraFindings = runComponentRules(source, {
+    file: options.file || 'component.js',
+    hasHtmlTemplate: Boolean(options.hasHtmlTemplate),
+    isRegistryComponent: Boolean(options.isRegistryComponent),
+    ast
+  });
+
   if (!extendsHTMLElement) {
-    return empty;
+    return { ...empty, extraFindings };
   }
 
   const dead = methods.find((method) => DEAD_TEARDOWN_NAMES.has(method.name) && method.params === 0);
@@ -206,23 +185,39 @@ export function auditComponentDetails(source) {
 
   const unsafeInnerHtmlClears = buildsChildren
     ? rawInnerHtmlClears.filter(
-        ({ target, line }) => !destroyedTargets.has(target) && !isLineIgnored(lines, line)
+        ({ target, line }) => !destroyedTargets.has(target) && !isLineIgnored(lines, line, 'component.unsafe-innerhtml-clear')
       )
     : [];
+
+  const filteredGlobalLines = globalListenerLines.filter(
+    (line) => !isLineIgnored(lines, line, 'component.global-listener-leak')
+  );
+
+  const asyncBeforeDestroyLine = beforeDestroy?.async ? (beforeDestroy.loc?.start?.line ?? null) : null;
+  const asyncBeforeDestroy = Boolean(
+    beforeDestroy?.async && !isLineIgnored(lines, asyncBeforeDestroyLine, 'component.async-before-destroy')
+  );
+
+  const deadTeardownLine = dead && !beforeDestroy ? dead.line : null;
+  const deadTeardown =
+    dead && !beforeDestroy && !isLineIgnored(lines, deadTeardownLine, 'component.dead-teardown')
+      ? dead.name
+      : null;
 
   return {
     extendsHTMLElement,
     classLine,
-    asyncBeforeDestroy: Boolean(beforeDestroy?.async),
-    asyncBeforeDestroyLine: beforeDestroy?.async ? (beforeDestroy.loc?.start?.line ?? null) : null,
-    deadTeardown: dead && !beforeDestroy ? dead.name : null,
-    deadTeardownLine: dead && !beforeDestroy ? dead.line : null,
-    globalListener: addsWithoutOptions > 0 && removes === 0 ? addsWithoutOptions : null,
-    globalListenerLines: addsWithoutOptions > 0 && removes === 0 ? globalListenerLines : [],
+    asyncBeforeDestroy,
+    asyncBeforeDestroyLine: asyncBeforeDestroy ? asyncBeforeDestroyLine : null,
+    deadTeardown,
+    deadTeardownLine: deadTeardown ? deadTeardownLine : null,
+    globalListener: addsWithoutOptions > 0 && removes === 0 && filteredGlobalLines.length > 0 ? filteredGlobalLines.length : null,
+    globalListenerLines: addsWithoutOptions > 0 && removes === 0 ? filteredGlobalLines : [],
     unsafeInnerHtmlClears,
     hasUpdate,
     isShell,
-    hasDynamicWork: buildsChildren || hasFetchCall || hasAsyncInit || hasLoadMethod
+    hasDynamicWork: buildsChildren || hasFetchCall || hasAsyncInit || hasLoadMethod,
+    extraFindings
   };
 }
 

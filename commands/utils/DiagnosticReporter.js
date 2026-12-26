@@ -100,8 +100,38 @@ export function buildAgenticNextSteps({ blocking = [], advisory = [], command = 
   return steps;
 }
 
+import {
+  SUPPORTED_FORMATS,
+  resolveOutputFormat,
+  renderFormattedDiagnostic,
+  encodeToon,
+  formatSarif,
+  formatDiagnosticMarkdown
+} from './formatters/index.js';
+
+export {
+  SUPPORTED_FORMATS,
+  resolveOutputFormat,
+  renderFormattedDiagnostic,
+  encodeToon,
+  formatSarif,
+  formatDiagnosticMarkdown
+};
+
 export function emitJsonResult(payload) {
   console.log(JSON.stringify(payload, null, 2));
+  return payload;
+}
+
+/**
+ * Emits a structured diagnostic payload in any non-text format (`json`, `toon`,
+ * `sarif`, `md`) cleanly to stdout.
+ */
+export function emitFormattedResult({ format = 'json', payload, rules = [], version = '0.0.0' }) {
+  const rendered = renderFormattedDiagnostic({ format, payload, rules, version });
+  if (rendered !== null) {
+    console.log(rendered);
+  }
   return payload;
 }
 
