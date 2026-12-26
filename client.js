@@ -1250,7 +1250,7 @@ Common Usage Examples (non-interactive / agent-ready):
   slice skill status --json               - Check installed vs latest developer skill
   slice version --json --offline          - Print CLI & framework versions as JSON
 
-More info: https://slice-js-docs.vercel.app/
+More info: https://slicejs.com/
 `);
 
 // Default action with better messaging

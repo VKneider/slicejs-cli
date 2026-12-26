@@ -1,9 +1,9 @@
 <div align="center">
-  <img src="./assets/Slice.js-logo.png" alt="Slice.js logo" width="150" />
+  <img src="./assets/Slice.js-logo.svg" alt="Slice.js logo" width="150" />
   <h1>Slice.js CLI</h1>
   <p>Command-line client for building web applications with the Slice.js framework</p>
   <p>
-    <a href="https://slice-js-docs.vercel.app/Documentation/CLI"><strong>Explore the docs »</strong></a>
+    <a href="https://slicejs.com/Documentation/CLI"><strong>Explore the docs »</strong></a>
     <br />
     <a href="https://www.npmjs.com/package/slicejs-cli"><img src="https://img.shields.io/npm/v/slicejs-cli.svg?label=CLI" alt="npm version" /></a>
     <img src="https://img.shields.io/badge/Node-%E2%89%A5%2020.0.0-339933?logo=node.js" alt="node requirement" />
@@ -258,6 +258,6 @@ Distributed under the ISC License. See `LICENSE` for more information.
 
 ## Links
 
-- 📘 Documentation: https://slice-js-docs.vercel.app/Documentation/CLI
-- 🐙 GitHub: https://github.com/VKneider/slicejs-cli
-- 📦 npm: https://www.npmjs.com/package/slicejs-cli
+- Documentation: https://slicejs.com/Documentation/CLI
+- GitHub: https://github.com/VKneider/slicejs-cli
+- npm: https://www.npmjs.com/package/slicejs-cli

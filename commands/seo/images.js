@@ -122,15 +122,15 @@ export function buildCardHtml({ title, route, host, imageData, dark = false, tem
   }
 
   const palette = dark
-    ? { bg: '#0f0d17', ink: '#f4f1fb', muted: '#a99cc4', line: '#2a2438', stage: '#16121f' }
-    : { bg: '#fbfaff', ink: '#1a0b2e', muted: '#6b46c1', line: '#e9e2f5', stage: '#ffffff' };
+    ? { bg: '#09141b', ink: '#ecf5f9', muted: '#38c6f4', line: '#244054', stage: '#10202b' }
+    : { bg: '#f6fafc', ink: '#0f212d', muted: '#0e7490', line: '#c8dce6', stage: '#ffffff' };
 
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8" /><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { width: ${CARD.width}px; height: ${CARD.height}px; overflow: hidden; }
   body {
-    font-family: "Source Sans 3", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    font-family: "IBM Plex Sans", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
     background: ${palette.bg};
     color: ${palette.ink};
     -webkit-font-smoothing: antialiased;
