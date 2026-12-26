@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.9.3] - 2026-12-26
+
+### Changed
+
+- Updated CLI brand assets (`assets/Slice.js-logo.svg`, `assets/Slice.js-logo.png`) and replaced legacy `slice-js-docs.vercel.app` links in `client.js` and `README.md` with `https://slicejs.com/`.
+- Updated the default `slice seo images` social card palette (`commands/seo/images.js`) to Deep Ocean & Petrol (dark and light).
+
 ## [4.9.2] - 2026-12-25
 
 ### Added
@@ -570,7 +577,8 @@ scripts keep working.
 - **`slice update` / `slice upgrade` commands**: Removed from CLI and documentation.
 - **`postinstall` lifecycle hook**: `post.js` deleted, `"postinstall"` script removed from `package.json`.
 
-[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.9.2...HEAD
+[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.9.3...HEAD
+[4.9.3]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.3
 [4.9.2]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.2
 [4.9.1]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.1
 [4.9.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.0
