@@ -1,55 +1,12 @@
 #!/usr/bin/env node
 import { program } from "commander";
-import inquirer from "inquirer";
-import initializeProject from "./commands/init/init.js";
-import createComponent from "./commands/createComponent/createComponent.js";
-import listComponents from "./commands/listComponents/listComponents.js";
-import deleteComponent from "./commands/deleteComponent/deleteComponent.js";
-import getComponent, { listComponents as listRemoteComponents, syncComponents } from "./commands/getComponent/getComponent.js";
-import { addSkill, statusSkill, updateSkill } from "./commands/skill/skill.js";
-import startServer from "./commands/startServer/startServer.js";
-import runDiagnostics from "./commands/doctor/doctor.js";
-import seoCheck from "./commands/seo/check.js";
-import seoSitemap from "./commands/seo/sitemap.js";
-import seoImages from "./commands/seo/images.js";
-import translatorCheck from "./commands/translator/check.js";
-import translatorInit from "./commands/translator/init.js";
-import versionChecker from "./commands/utils/VersionChecker.js";
-import updateManager from "./commands/utils/updateManager.js";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { spawnSync } from "node:child_process";
 import { getProjectRoot, getSrcPath, getPath } from "./commands/utils/PathHelper.js";
 import { loadConfigSync as sharedLoadConfigSync } from "./commands/utils/loadConfig.js";
-import { spawnSync } from "node:child_process";
-import validations from "./commands/Validations.js";
 import Print from "./commands/Print.js";
-import build from './commands/build/build.js';
-import exportStatic from './commands/export/export.js';
-import lintCommand from './commands/lint/lint.js';
-import typecheckCommand from './commands/typecheck/typecheck.js';
-import setupLintCommand from './commands/setup/lint.js';
-import { runGenerateTypes } from './commands/types/types.js';
-import { runDocsGet, runDocsList, runDocsSearch } from './commands/docs/docs.js';
-import { checkDocs, generateDocs, hasDocumentationScaffold } from './commands/docs/index.js';
-import { runDiagramCommand } from './commands/diagram/diagram.js';
-
-async function syncAgentDocs({ quiet = false } = {}) {
-  const projectRoot = getProjectRoot(import.meta.url);
-  if (!(await hasDocumentationScaffold(projectRoot))) return;
-  try {
-    await generateDocs({
-      projectRoot,
-      target: 'agents',
-      silent: quiet
-    });
-  } catch (error) {
-    if (!quiet) {
-      Print.warning(`Could not update AGENTS.md: ${error.message} — re-run "slice docs generate agents".`);
-    }
-  }
-}
-import { cleanBundles, bundleInfo } from './commands/bundle/bundle.js';
 import {
   isLocalDelegationDisabled,
   isNonDelegatingCommand,
@@ -68,6 +25,25 @@ import {
 import { SLICE_SCRIPTS, verifySliceScriptsInPackageJson } from './commands/utils/sliceScripts.js';
 import { isInteractive, shouldSuppressUpdateNotice } from './commands/utils/tty.js';
 import { failNonInteractive, reportAgenticError } from './commands/utils/DiagnosticReporter.js';
+
+const loadInquirer = async () => (await import("inquirer")).default;
+
+async function syncAgentDocs({ quiet = false } = {}) {
+  const projectRoot = getProjectRoot(import.meta.url);
+  const { generateDocs, hasDocumentationScaffold } = await import('./commands/docs/index.js');
+  if (!(await hasDocumentationScaffold(projectRoot))) return;
+  try {
+    await generateDocs({
+      projectRoot,
+      target: 'agents',
+      silent: quiet
+    });
+  } catch (error) {
+    if (!quiet) {
+      Print.warning(`Could not update AGENTS.md: ${error.message} — re-run "slice docs generate agents".`);
+    }
+  }
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -108,10 +84,16 @@ async function runWithVersionCheck(commandFunction, ...args) {
   const wantsJson = process.argv.includes('--json');
   try {
     const globalOpts = program.opts();
-    // Never pollute stdout with update notices during --json/--stdout, CI, or non-TTY agent runs.
-    const skipVersionCheck = shouldSuppressUpdateNotice(process.argv, globalOpts);
+    // Never pollute stdout with update notices during --json/--stdout, CI, non-TTY agent runs,
+    // or production `slice start` (which keeps the process alive to serve traffic).
+    const isStartCommand = process.argv.slice(2)[0] === 'start';
+    const skipVersionCheck =
+      isStartCommand ||
+      process.env.SLICE_NO_VERSION_CHECK === '1' ||
+      shouldSuppressUpdateNotice(process.argv, globalOpts);
 
     if (!skipVersionCheck) {
+      const { default: updateManager } = await import("./commands/utils/updateManager.js");
       updateManager.notifyAvailableUpdates().catch(() => {});
     }
 
@@ -121,8 +103,13 @@ async function runWithVersionCheck(commandFunction, ...args) {
     }
 
     if (!skipVersionCheck) {
-      const timer = setTimeout(() => {
-        versionChecker.checkForUpdates(false);
+      const timer = setTimeout(async () => {
+        try {
+          const { default: versionChecker } = await import("./commands/utils/VersionChecker.js");
+          versionChecker.checkForUpdates(false);
+        } catch {
+          /* intentional: non-critical background version check */
+        }
       }, 100);
       timer.unref?.();
     }
@@ -210,6 +197,7 @@ sliceClient
         });
         return;
       }
+      const inquirer = await loadInquirer();
       const answers = await inquirer.prompt([
         {
           type: 'input',
@@ -270,6 +258,7 @@ sliceClient
           });
           return;
         }
+        const inquirer = await loadInquirer();
         const { pm } = await inquirer.prompt([
           {
             type: 'list',
@@ -312,6 +301,7 @@ sliceClient
           });
           return;
         }
+        const inquirer = await loadInquirer();
         const { overwrite } = await inquirer.prompt([
           {
             type: 'confirm',
@@ -333,6 +323,7 @@ sliceClient
     process.env.INIT_CWD = projectDir;
 
     await runWithVersionCheck(async () => {
+      const { default: initializeProject } = await import("./commands/init/init.js");
       return await initializeProject({ packageManager, json: asJson });
     });
   });
@@ -346,6 +337,7 @@ sliceClient
   .option("--offline", "Skip registry lookup and report installed versions only")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { default: versionChecker } = await import("./commands/utils/VersionChecker.js");
       await versionChecker.showVersionInfo(options);
       return true;
     });
@@ -356,6 +348,7 @@ const buildCommand = sliceClient.command("build")
   .description("Build for production")
   .action(async (options) => {
     await withNodeEnv('production', () => runWithVersionCheck(async () => {
+      const { default: build } = await import('./commands/build/build.js');
       const ok = await build(options);
       if (ok === false) process.exitCode = 1;
       return ok;
@@ -369,6 +362,7 @@ buildCommand
   .action(async (options) => {
     const asJson = Boolean(options?.json || buildCommand.opts().json);
     await runWithVersionCheck(async () => {
+      const { cleanBundles } = await import('./commands/bundle/bundle.js');
       return await cleanBundles({ ...options, json: asJson });
     });
   });
@@ -380,6 +374,7 @@ buildCommand
   .action(async (options) => {
     const asJson = Boolean(options?.json || buildCommand.opts().json);
     await runWithVersionCheck(async () => {
+      const { bundleInfo } = await import('./commands/bundle/bundle.js');
       return await bundleInfo({ ...options, json: asJson });
     });
   });
@@ -430,6 +425,7 @@ sliceClient
   .option("--json", "Print machine-readable JSON (for export, --check, and --dry-run)")
   .action(async (options) => {
     await withNodeEnv('production', () => runWithVersionCheck(async () => {
+      const { default: exportStatic } = await import('./commands/export/export.js');
       const ok = await exportStatic(options);
       if (ok === false) process.exitCode = 1;
       return ok;
@@ -444,6 +440,7 @@ sliceClient
   .option("--no-hmr", "Disable hot module reload (enabled by default)")
   .action(async (options) => {
     await withNodeEnv('development', () => runWithVersionCheck(async () => {
+      const { default: startServer } = await import("./commands/startServer/startServer.js");
       return await startServer({
         mode: 'development',
         port: parsePort(options.port),
@@ -458,12 +455,14 @@ sliceClient
   .description("Serve the production build")
   .option("-p, --port <port>", "Port for server")
   .action(async (options) => {
-    await withNodeEnv('production', () => runWithVersionCheck(async () => {
+    process.env.NODE_ENV = 'production';
+    await runWithVersionCheck(async () => {
+      const { default: startServer } = await import("./commands/startServer/startServer.js");
       return await startServer({
         mode: 'production',
         port: parsePort(options.port)
       });
-    }));
+    });
   });
 
 // COMPONENT COMMAND GROUP - For local component management
@@ -527,11 +526,16 @@ componentCommand
             json: asJson
           });
         }
+        const inquirer = await loadInquirer();
         const answers = await inquirer.prompt(prompts);
         componentName = componentName ?? answers.componentName;
         category = category ?? answers.category;
       }
 
+      const [{ default: createComponent }, { default: listComponents }] = await Promise.all([
+        import("./commands/createComponent/createComponent.js"),
+        import("./commands/listComponents/listComponents.js")
+      ]);
       const result = createComponent(componentName, category, { json: asJson });
       if (result) {
         if (!asJson) {
@@ -557,8 +561,9 @@ componentCommand
   .option("-c, --category <category>", "Only one category")
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
-    await runWithVersionCheck(() => {
-      return Promise.resolve(listComponents(options));
+    await runWithVersionCheck(async () => {
+      const { default: listComponents } = await import("./commands/listComponents/listComponents.js");
+      return listComponents(options);
     });
   });
 
@@ -598,6 +603,7 @@ componentCommand
               json: asJson
             });
           }
+          const inquirer = await loadInquirer();
           const categoryAnswer = await inquirer.prompt([
             {
               type: "list",
@@ -666,6 +672,7 @@ componentCommand
             });
           }
 
+          const inquirer = await loadInquirer();
           const componentAnswer = await inquirer.prompt([
             {
               type: "list",
@@ -686,6 +693,7 @@ componentCommand
               json: asJson
             });
           }
+          const inquirer = await loadInquirer();
           const { confirm } = await inquirer.prompt([
             {
               type: "confirm",
@@ -700,6 +708,10 @@ componentCommand
           }
         }
 
+        const [{ default: deleteComponent }, { default: listComponents }] = await Promise.all([
+          import("./commands/deleteComponent/deleteComponent.js"),
+          import("./commands/listComponents/listComponents.js")
+        ]);
         if (deleteComponent(componentName, category, { json: asJson })) {
           if (!asJson) {
             Print.success(`Component ${componentName} deleted successfully`);
@@ -737,6 +749,7 @@ skillCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { addSkill } = await import("./commands/skill/skill.js");
       return await addSkill({ force: options.force, json: Boolean(options.json) });
     });
   });
@@ -751,6 +764,7 @@ docsCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { runDocsList } = await import('./commands/docs/docs.js');
       return await runDocsList(options);
     });
   });
@@ -764,6 +778,7 @@ docsCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (query, options) => {
     await runWithVersionCheck(async () => {
+      const { runDocsSearch } = await import('./commands/docs/docs.js');
       return await runDocsSearch(query, options);
     });
   });
@@ -776,6 +791,7 @@ docsCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (ids, options) => {
     await runWithVersionCheck(async () => {
+      const { runDocsGet } = await import('./commands/docs/docs.js');
       return await runDocsGet(ids, options);
     });
   });
@@ -789,6 +805,7 @@ docsCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (target, options) => {
     await runWithVersionCheck(async () => {
+      const { generateDocs } = await import('./commands/docs/index.js');
       const res = await generateDocs({
         projectRoot: getProjectRoot(import.meta.url),
         target: target || 'all',
@@ -807,6 +824,7 @@ docsCommand
   .option("--json", "Print machine-readable JSON findings and next steps")
   .action(async (target, options) => {
     await runWithVersionCheck(async () => {
+      const { checkDocs } = await import('./commands/docs/index.js');
       const result = await checkDocs({
         projectRoot: getProjectRoot(import.meta.url),
         target: target || 'all',
@@ -842,6 +860,7 @@ sliceClient
   .option("--json", "Print machine-readable JSON graph")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { runDiagramCommand } = await import('./commands/diagram/diagram.js');
       return await runDiagramCommand(options, getProjectRoot(import.meta.url));
     });
   });
@@ -852,6 +871,7 @@ skillCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { updateSkill } = await import("./commands/skill/skill.js");
       return await updateSkill({ json: Boolean(options?.json) });
     });
   });
@@ -862,6 +882,7 @@ skillCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { statusSkill } = await import("./commands/skill/skill.js");
       return await statusSkill(options);
     });
   });
@@ -876,6 +897,7 @@ typesCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { runGenerateTypes } = await import('./commands/types/types.js');
       const projectRoot = getProjectRoot(import.meta.url);
       const outputPath = path.isAbsolute(options.output)
         ? options.output
@@ -900,6 +922,7 @@ registryCommand
   .action(async (components, options) => {
     const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
+      const { default: getComponent } = await import("./commands/getComponent/getComponent.js");
       const ok = await getComponent(components, {
         force: options.force,
         service: options.service,
@@ -919,6 +942,7 @@ registryCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { listComponents: listRemoteComponents } = await import("./commands/getComponent/getComponent.js");
       return await listRemoteComponents(options);
     });
   });
@@ -936,6 +960,7 @@ registryCommand
   .action(async (options) => {
     const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
+      const { syncComponents } = await import("./commands/getComponent/getComponent.js");
       const ok = await syncComponents({
         check: options.check,
         diff: options.diff,
@@ -970,6 +995,7 @@ sliceClient
         });
       }
 
+      const { default: getComponent } = await import("./commands/getComponent/getComponent.js");
       const ok = await getComponent(components, {
         force: options.force,
         service: options.service,
@@ -987,6 +1013,7 @@ sliceClient
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { listComponents: listRemoteComponents } = await import("./commands/getComponent/getComponent.js");
       return await listRemoteComponents(options);
     });
   });
@@ -1003,6 +1030,7 @@ sliceClient
   .action(async (options) => {
     const asJson = Boolean(options?.json);
     await runWithVersionCheck(async () => {
+      const { syncComponents } = await import("./commands/getComponent/getComponent.js");
       const ok = await syncComponents({
         check: options.check,
         diff: options.diff,
@@ -1024,20 +1052,73 @@ sliceClient
   .option("-c, --category <category>", "Only one category")
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
-    await runWithVersionCheck(() => {
-      return Promise.resolve(listComponents(options));
+    await runWithVersionCheck(async () => {
+      const { default: listComponents } = await import("./commands/listComponents/listComponents.js");
+      return listComponents(options);
     });
   });
 
 // DOCTOR COMMAND - Diagnose project issues
-sliceClient
+const doctorCommand = sliceClient
   .command("doctor")
   .alias("diagnose")
-  .description("Check project health")
-  .option("--json", "Print machine-readable JSON findings and next steps")
+  .description("Check project health and apply deterministic fixes")
+  .enablePositionalOptions()
+  .option("--format <format>", "Output format: text, json, toon, sarif, md")
+  .option("--json", "Alias for --format json")
+  .option("--fix", "Apply deterministic artifact and AST fixes")
+  .option("--dry-run", "Preview fixes without modifying files (use with --fix)")
+  .option("--only <codes>", "Comma-separated rule codes to fix with --fix")
+  .option("--strict", "Exit with code 1 when advisory warnings are present")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
-      await runDiagnostics({ json: options.json });
+      const { default: runDiagnostics } = await import("./commands/doctor/doctor.js");
+      await runDiagnostics({
+        format: options.format,
+        json: options.json,
+        fix: options.fix,
+        dryRun: options.dryRun,
+        only: options.only,
+        strict: options.strict
+      });
+    });
+  });
+
+doctorCommand
+  .command("rules")
+  .description("List all Slice doctor diagnostic rules")
+  .option("-c, --category <category>", "Filter rules by category")
+  .option("-s, --severity <severity>", "Filter rules by severity: error or warning")
+  .option("--fixable", "Show only rules with automated --fix support")
+  .option("--format <format>", "Output format: text, json, toon, md")
+  .option("--json", "Alias for --format json")
+  .action(async (options, command) => {
+    const parentOpts = command?.parent?.opts?.() || {};
+    await runWithVersionCheck(async () => {
+      const { runDoctorRules } = await import("./commands/doctor/rulesCmd.js");
+      await runDoctorRules({
+        category: options.category,
+        severity: options.severity,
+        fixable: options.fixable,
+        format: options.format ?? parentOpts.format,
+        json: options.json ?? parentOpts.json
+      });
+    });
+  });
+
+doctorCommand
+  .command("explain <code>")
+  .description("Explain a specific Slice doctor rule code with before/after guidance")
+  .option("--format <format>", "Output format: text, json, toon, md")
+  .option("--json", "Alias for --format json")
+  .action(async (code, options, command) => {
+    const parentOpts = command?.parent?.opts?.() || {};
+    await runWithVersionCheck(async () => {
+      const { runDoctorExplain } = await import("./commands/doctor/rulesCmd.js");
+      await runDoctorExplain(code, {
+        format: options.format ?? parentOpts.format,
+        json: options.json ?? parentOpts.json
+      });
     });
   });
 
@@ -1050,6 +1131,7 @@ sliceClient
   .option("--json", "Print machine-readable JSON findings")
   .action(async (paths, options) => {
     await runWithVersionCheck(async () => {
+      const { default: lintCommand } = await import('./commands/lint/lint.js');
       return await lintCommand({ paths, fix: options.fix, types: options.types, json: options.json }, getProjectRoot(import.meta.url));
     });
   });
@@ -1066,6 +1148,7 @@ setupCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { default: setupLintCommand } = await import('./commands/setup/lint.js');
       return await setupLintCommand(options, getProjectRoot(import.meta.url));
     });
   });
@@ -1079,6 +1162,7 @@ sliceClient
   .option("--json", "Print machine-readable JSON diagnostics")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { default: typecheckCommand } = await import('./commands/typecheck/typecheck.js');
       return await typecheckCommand(options, getProjectRoot(import.meta.url));
     });
   });
@@ -1096,6 +1180,7 @@ seoCommand
   .option("--json", "Print machine-readable JSON findings")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { default: seoSitemap } = await import("./commands/seo/sitemap.js");
       return await seoSitemap(options, getProjectRoot(import.meta.url));
     });
   });
@@ -1106,6 +1191,7 @@ seoCommand
   .option("--json", "Print machine-readable JSON findings")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { default: seoCheck } = await import("./commands/seo/check.js");
       return await seoCheck(options, getProjectRoot(import.meta.url));
     });
   });
@@ -1125,6 +1211,7 @@ seoCommand
   .option("--json", "Print machine-readable JSON findings")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { default: seoImages } = await import("./commands/seo/images.js");
       return await seoImages(options, getProjectRoot(import.meta.url));
     });
   });
@@ -1145,6 +1232,7 @@ translatorCommand
   .option("--json", "Print machine-readable JSON")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { default: translatorInit } = await import("./commands/translator/init.js");
       return await translatorInit(options, getProjectRoot(import.meta.url));
     });
   });
@@ -1156,6 +1244,7 @@ translatorCommand
   .option("--json", "Print machine-readable JSON findings")
   .action(async (options) => {
     await runWithVersionCheck(async () => {
+      const { default: translatorCheck } = await import("./commands/translator/check.js");
       return await translatorCheck(options, getProjectRoot(import.meta.url));
     });
   });

@@ -1,19 +1,18 @@
-// commands/startServer/startServer.js - IMPROVED WITH VALIDATION AND FEEDBACK
+// commands/startServer/startServer.js - Lean server launcher (single-process production, isolated dev tasks)
 
-import fs from 'fs-extra';
-import path from 'path';
-import http from 'http';
-import { randomBytes } from 'crypto';
-import { spawn } from 'child_process';
-import { createServer } from 'net';
-import setupWatcher, { stopWatcher } from './watchServer.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import Print from '../Print.js';
 import { getApiPath, getSrcPath, getDistPath, getPath, getProjectRoot } from '../utils/PathHelper.js';
 import { loadConfigSync } from '../utils/loadConfig.js';
-import build from '../build/build.js';
-import { generateDocs, hasDocumentationScaffold } from '../docs/index.js';
-import { syncComponentsRegistry } from '../utils/componentCatalog.js';
 import { reportAgenticError } from '../utils/DiagnosticReporter.js';
+
+const CLI_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../client.js');
 
 function createServerError(message, { code = 'server.start-failed', file = null, fix = null } = {}) {
   const err = new Error(message);
@@ -30,12 +29,8 @@ async function isPortAvailable(port) {
   return new Promise((resolve) => {
     const server = createServer();
 
-    server.once('error', (err) => {
-      if (err.code === 'EADDRINUSE') {
-        resolve(false);
-      } else {
-        resolve(false);
-      }
+    server.once('error', () => {
+      resolve(false);
     });
 
     server.once('listening', () => {
@@ -53,7 +48,7 @@ async function isPortAvailable(port) {
 async function checkProductionBuild() {
   const distDir = getDistPath(import.meta.url);
   const bundleConfigPath = getPath(import.meta.url, 'dist', 'bundles', 'bundle.config.json');
-  return (await fs.pathExists(distDir)) && (await fs.pathExists(bundleConfigPath));
+  return fs.existsSync(distDir) && fs.existsSync(bundleConfigPath);
 }
 
 /**
@@ -63,7 +58,65 @@ async function checkDevelopmentStructure() {
   const srcDir = getSrcPath(import.meta.url);
   const apiDir = getApiPath(import.meta.url);
 
-  return (await fs.pathExists(srcDir)) && (await fs.pathExists(apiDir));
+  return fs.existsSync(srcDir) && fs.existsSync(apiDir);
+}
+
+/**
+ * Checks if a project can run in production mode (`api/` plus either `dist/` or `src/`).
+ */
+function checkProductionStructure() {
+  const apiDir = getApiPath(import.meta.url);
+  const distDir = getDistPath(import.meta.url);
+  const srcDir = getSrcPath(import.meta.url);
+  return fs.existsSync(apiDir) && (fs.existsSync(distDir) || fs.existsSync(srcDir));
+}
+
+/**
+ * Lightweight check for the Slice documentation scaffold without importing
+ * the AST/types/diagram pipeline into a long-lived process.
+ */
+function hasDocsScaffoldFast(projectRoot) {
+  const rootAgents = path.join(projectRoot, 'AGENTS.md');
+  if (fs.existsSync(rootAgents)) {
+    try {
+      const content = fs.readFileSync(rootAgents, 'utf8');
+      if (content.includes('<!-- slice:generated:categories:start -->')) return true;
+    } catch {
+      /* intentional: non-critical scaffold probe */
+    }
+  }
+  return fs.existsSync(path.join(projectRoot, 'docs', 'events', 'index.md'));
+}
+
+/**
+ * Runs a heavy one-shot CLI subcommand (`build`, `docs generate`) in an isolated
+ * short-lived Node process so its build/AST memory is immediately returned to the OS.
+ */
+function runCliSubcommand(args, projectRoot, { inheritStdio = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_ENTRY, ...args], {
+      cwd: projectRoot,
+      env: {
+        ...process.env,
+        INIT_CWD: projectRoot,
+        SLICE_NO_LOCAL_DELEGATION: '1',
+        SLICE_NO_VERSION_CHECK: '1'
+      },
+      stdio: inheritStdio ? 'inherit' : ['ignore', 'pipe', 'pipe']
+    });
+
+    let stderr = '';
+    if (!inheritStdio && child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString();
+      });
+    }
+
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      resolve({ code: code ?? 1, stderr: stderr.trim() });
+    });
+  });
 }
 
 /**
@@ -102,13 +155,46 @@ function notifyDevServer(port, token, payload) {
 }
 
 /**
- * Starts the Node.js server with arguments and improved feedback
+ * Runs the production server directly inside the current Node process so `slice start`
+ * does not keep a second idle CLI parent process resident in memory.
+ */
+async function startProductionInProcess(port, projectRoot) {
+  const apiIndexPath = getApiPath(import.meta.url, 'index.js');
+
+  if (!fs.existsSync(apiIndexPath)) {
+    throw createServerError(`Server file not found: ${apiIndexPath}`, {
+      code: 'server.missing-entrypoint',
+      file: 'api/index.js',
+      fix: 'Create api/index.js or scaffold a project with "slice init <name> -y".'
+    });
+  }
+
+  Print.serverStatus('starting', 'Starting server...');
+
+  process.env.NODE_ENV = 'production';
+  process.env.PORT = String(port);
+  process.env.SLICE_DEV_HMR = '0';
+  process.env.SLICE_CLI_MANAGED_BANNER = '1';
+
+  if (!process.argv.includes('--production')) {
+    process.argv.push('--production');
+  }
+  if (process.cwd() !== projectRoot) {
+    process.chdir(projectRoot);
+  }
+
+  await import(pathToFileURL(apiIndexPath).href);
+  Print.serverReady(port);
+}
+
+/**
+ * Starts the Node.js server in a managed child process (used by development mode
+ * so backend `api/` edits can restart the server cleanly).
  */
 function startNodeServer(port, mode, { hmrEnabled = false, hmrToken = '' } = {}) {
   return new Promise((resolve, reject) => {
     const apiIndexPath = getApiPath(import.meta.url, 'index.js');
 
-    // Verify the file exists
     if (!fs.existsSync(apiIndexPath)) {
       reject(createServerError(`Server file not found: ${apiIndexPath}`, {
         code: 'server.missing-entrypoint',
@@ -120,26 +206,17 @@ function startNodeServer(port, mode, { hmrEnabled = false, hmrToken = '' } = {})
 
     Print.serverStatus('starting', 'Starting server...');
 
-    // Build arguments based on mode
-    const args = [apiIndexPath];
-    if (mode === 'production') {
-      args.push('--production');
-    } else {
-      args.push('--development');
-    }
+    const args = [apiIndexPath, mode === 'production' ? '--production' : '--development'];
 
-    // Ensure the spawned server process receives NODE_ENV consistent with the
-    // requested mode. This guarantees code that only checks process.env.NODE_ENV
-    // (instead of CLI flags) will behave as expected.
     const serverEnv = {
       ...process.env,
-      PORT: port,
+      PORT: String(port),
       NODE_ENV: mode === 'production' ? 'production' : (process.env.NODE_ENV || 'development'),
       SLICE_DEV_HMR: mode === 'development' && hmrEnabled ? '1' : '0',
       ...(mode === 'development' && hmrEnabled && hmrToken ? { SLICE_DEV_HMR_TOKEN: hmrToken } : {})
     };
 
-    const serverProcess = spawn('node', args, {
+    const serverProcess = spawn(process.execPath, args, {
       stdio: ['inherit', 'pipe', 'pipe'],
       env: serverEnv
     });
@@ -169,8 +246,6 @@ function startNodeServer(port, mode, { hmrEnabled = false, hmrToken = '' } = {})
       process.stdout.write(line);
     };
 
-    // Capture output line by line so a readiness message split across chunks is
-    // still detected and suppressed exactly once.
     serverProcess.stdout.on('data', (data) => {
       stdoutBuffer += data.toString();
       let newline;
@@ -188,8 +263,7 @@ function startNodeServer(port, mode, { hmrEnabled = false, hmrToken = '' } = {})
     });
 
     serverProcess.stderr.on('data', (data) => {
-      const output = data.toString();
-      process.stderr.write(output);
+      process.stderr.write(data.toString());
     });
 
     serverProcess.on('error', (error) => {
@@ -199,7 +273,7 @@ function startNodeServer(port, mode, { hmrEnabled = false, hmrToken = '' } = {})
       }
     });
 
-    serverProcess.on('exit', (code, signal) => {
+    serverProcess.on('exit', (code) => {
       if (code !== null && code !== 0 && !serverStarted) {
         reject(new Error(`Server exited with code ${code}`));
       }
@@ -223,29 +297,42 @@ function startNodeServer(port, mode, { hmrEnabled = false, hmrToken = '' } = {})
 
 let currentServerProcess = null;
 let currentWatcher = null;
+let currentStopWatcher = null;
 let shuttingDown = false;
+let childSignalsRegistered = false;
 
-process.on('SIGINT', () => shutdown());
-process.on('SIGTERM', () => shutdown());
-if (process.platform === 'win32') {
-  process.on('SIGBREAK', () => shutdown());
-}
-process.on('exit', () => {
-  if (currentServerProcess && currentServerProcess.exitCode === null && !currentServerProcess.killed) {
-    try { currentServerProcess.kill(); } catch { /* ignore */ }
+function registerChildShutdownHandlers() {
+  if (childSignalsRegistered) return;
+  childSignalsRegistered = true;
+
+  process.on('SIGINT', () => shutdown());
+  process.on('SIGTERM', () => shutdown());
+  if (process.platform === 'win32') {
+    process.on('SIGBREAK', () => shutdown());
   }
-});
+  process.on('exit', () => {
+    if (currentServerProcess && currentServerProcess.exitCode === null && !currentServerProcess.killed) {
+      try {
+        currentServerProcess.kill();
+      } catch {
+        /* intentional: best-effort child cleanup on exit */
+      }
+    }
+  });
+}
 
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   Print.newLine();
   Print.info('Shutting down server...');
-  if (currentWatcher) stopWatcher(currentWatcher);
+  if (currentWatcher && currentStopWatcher) currentStopWatcher(currentWatcher);
   if (currentServerProcess && currentServerProcess.exitCode === null) {
     try {
       currentServerProcess.kill(process.platform === 'win32' ? 'SIGTERM' : 'SIGINT');
-    } catch { /* ignore */ }
+    } catch {
+      /* intentional: best-effort child termination */
+    }
   }
   const timer = setTimeout(() => process.exit(0), 100);
   timer.unref?.();
@@ -264,52 +351,56 @@ export default async function startServer(options = {}) {
     Print.title(`Starting Slice.js ${mode} server`);
     Print.newLine();
 
+    const projectRoot = getProjectRoot(import.meta.url);
+
     // Verify project structure
-    if (!await checkDevelopmentStructure()) {
+    const hasStructure = mode === 'production'
+      ? checkProductionStructure()
+      : await checkDevelopmentStructure();
+    if (!hasStructure) {
       throw createServerError('Project structure not found (missing src/ or api/).', {
         code: 'server.missing-project',
         fix: 'Run "slice init <project-name> -y" or cd into an existing Slice.js project root.'
       });
     }
 
-    // Keep the generated documentation current while developing. The build
-    // command checks it instead of writing, so CI catches a stale commit.
-    // Hand-written AGENTS.md files are left alone until the project opts in.
+    // Keep the generated documentation current while developing. Run heavy docs/types/diagram
+    // generation in a short-lived child process so its AST memory is reclaimed immediately.
     if (mode === 'development' && watch) {
-      const projectRoot = getProjectRoot(import.meta.url);
       try {
-        // Keep components.js current without printing the component catalog.
+        const { syncComponentsRegistry } = await import('../utils/componentCatalog.js');
         await syncComponentsRegistry(projectRoot);
-        if (await hasDocumentationScaffold(projectRoot)) {
-          await generateDocs({ projectRoot, target: 'all' });
+        if (hasDocsScaffoldFast(projectRoot)) {
+          const docsResult = await runCliSubcommand(['docs', 'generate', 'all'], projectRoot);
+          if (docsResult.code !== 0) {
+            Print.warning(`Could not generate project docs${docsResult.stderr ? `: ${docsResult.stderr}` : ''}`);
+          }
         }
       } catch (error) {
         Print.warning(`Could not generate project docs: ${error.message}`);
       }
     }
 
-    let actualPort = await isPortAvailable(port) ? port : port + 1; // Try one more port
-    if(actualPort !== port) {
-       // Check if the fallback is available
-       const fallbackAvailable = await isPortAvailable(actualPort);
-       if(!fallbackAvailable) {
-           throw createServerError(`Ports ${port} and ${actualPort} are in use.`, {
-             code: 'server.ports-busy',
-             fix: `Stop the process holding port ${port} or pass an explicit port: slice ${mode === 'production' ? 'start' : 'dev'} -p <port>`
-           });
-       }
-       Print.info(`Port ${port} is busy; using ${actualPort}.`);
+    let actualPort = await isPortAvailable(port) ? port : port + 1;
+    if (actualPort !== port) {
+      const fallbackAvailable = await isPortAvailable(actualPort);
+      if (!fallbackAvailable) {
+        throw createServerError(`Ports ${port} and ${actualPort} are in use.`, {
+          code: 'server.ports-busy',
+          fix: `Stop the process holding port ${port} or pass an explicit port: slice ${mode === 'production' ? 'start' : 'dev'} -p <port>`
+        });
+      }
+      Print.info(`Port ${port} is busy; using ${actualPort}.`);
     }
 
     Print.serverStatus('checking', `Port ${actualPort} available`);
     Print.newLine();
 
     if (mode === 'production') {
-      // Verify production build exists
       if (!await checkProductionBuild()) {
         Print.info('No production build found. Running "slice build"...');
-        const success = await build({});
-        if (!success) {
+        const buildResult = await runCliSubcommand(['build'], projectRoot, { inheritStdio: true });
+        if (buildResult.code !== 0) {
           throw createServerError('Build failed. Cannot start production server.', {
             code: 'server.build-failed',
             fix: 'Run "slice doctor && slice build" to inspect and fix build errors.'
@@ -317,34 +408,38 @@ export default async function startServer(options = {}) {
         }
       }
       Print.info('Production mode: serving optimized files from /dist');
-    } else {
-      Print.info(
-        watch
-          ? 'Development mode: serving files from /src (live reload & CSS hot-swap enabled)'
-          : 'Development mode: serving files from /src (live reload disabled)'
-      );
+      Print.newLine();
+
+      // Run in-process so production uses a single lean Node process.
+      await startProductionInProcess(actualPort, projectRoot);
+      return;
     }
 
+    Print.info(
+      watch
+        ? 'Development mode: serving files from /src (live reload & CSS hot-swap enabled)'
+        : 'Development mode: serving files from /src (live reload disabled)'
+    );
     Print.newLine();
 
-    const hmrEnabled = mode === 'development' && Boolean(watch);
+    const hmrEnabled = Boolean(watch);
     const hmrToken = hmrEnabled ? randomBytes(16).toString('hex') : '';
-    const projectRoot = getProjectRoot(import.meta.url);
 
-    // Start the server with arguments
+    registerChildShutdownHandlers();
     currentServerProcess = await startNodeServer(actualPort, mode, { hmrEnabled, hmrToken });
 
-    // Configure watch mode if enabled
     if (watch) {
       Print.newLine();
+      const { default: setupWatcher, stopWatcher } = await import('./watchServer.js');
+      const { syncComponentsRegistry } = await import('../utils/componentCatalog.js');
+      currentStopWatcher = stopWatcher;
       currentWatcher = setupWatcher(currentServerProcess, {
         onRestart: async () => {
           if (currentServerProcess) {
             currentServerProcess.kill();
           }
 
-          // Short delay to ensure port is freed
-          await new Promise(r => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 500));
 
           try {
             Print.info('File changed. Restarting server...');
@@ -380,7 +475,6 @@ export default async function startServer(options = {}) {
         }
       });
     }
-
   } catch (error) {
     Print.newLine();
     return reportAgenticError({
