@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.10.0] - 2026-12-26
+
+### Added
+
+- **Consultable `slice doctor` rule catalog (`rules` & `explain`):**
+  - Central single-source-of-truth catalog (`commands/doctor/ruleCatalog.js`, 60 rules) with `slice doctor rules [--category <cat>] [--severity error|warning] [--fixable] [--format ...]` and `slice doctor explain <code>`.
+- **Deterministic `slice doctor --fix` (with `--dry-run`, `--only <codes>`, `--strict`):**
+  - Read-only by default; `--fix` applies idempotent generated-artifact repairs (`docs.drift`, `seo.sitemap-stale`, `registry.parse-error`, `component.missing-file`, `types.missing`) and surgical AST source fixes (`route.colon-param`, `component.unsafe-innerhtml-clear`, `route.history-bypass`) with re-parse validation before write.
+- **Zero-dependency multi-format output (`--format text|json|toon|sarif|md`):**
+  - Shared formatters in `DiagnosticReporter.js` including Token-Oriented Object Notation (`toon`) for compact coding-agent consumption, SARIF 2.1.0 for CI code scanning, and Markdown (`md`), while preserving `--json` as an alias.
+- **18 new & promoted AST/CSS/project diagnostics:**
+  - Promoted universal rules from skill regex scripts to Babel AST / HTML analysis (`component.detached-update-isconnected`, `component.unsafe-innerhtml-xss`, `route.history-bypass`, `route.native-internal-link`).
+  - Added universal Slice invariants: `component.query-before-attach`, `component.set-props-not-last`, `component.unawaited-build`, `component.update-in-init`, `component.duplicate-static-sliceid-in-loop`, `component.double-init-call`, `component.shadow-dom-attach`, `component.timer-leak`, `component.missing-custom-element-define`, `css.hidden-overridden-by-display`, `registry.orphan-folder`, `events.undeclared-event`, `server.express5-sendfile-abs`, and `skill.version-drift`.
+- **Generated `AGENTS.md` responsibility contract:** `slice docs generate` now documents the `slice doctor` vs `slice-js-developer` skill boundary in project `AGENTS.md`.
+
+### Changed
+
+- **Faster CLI startup & lower memory footprint (`perf(cli)`):**
+  - Lazy-loaded CLI command modules in `client.js` (including `doctor` subcommands).
+  - Production `slice start` now runs in-process in a single Node process (spawning short-lived build subprocesses only when `dist/` is missing).
+  - `slice dev` isolates documentation generation in a short-lived child process so AST memory is reclaimed immediately.
+- `checkDirectoryStructure` now accepts static/external-backend projects with `src/` and no `api/` directory.
+
 ## [4.9.3] - 2026-12-26
 
 ### Changed
@@ -577,7 +600,8 @@ scripts keep working.
 - **`slice update` / `slice upgrade` commands**: Removed from CLI and documentation.
 - **`postinstall` lifecycle hook**: `post.js` deleted, `"postinstall"` script removed from `package.json`.
 
-[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.9.3...HEAD
+[Unreleased]: https://github.com/VKneider/slicejs-cli/compare/v4.10.0...HEAD
+[4.10.0]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.10.0
 [4.9.3]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.3
 [4.9.2]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.2
 [4.9.1]: https://github.com/VKneider/slicejs-cli/releases/tag/v4.9.1
