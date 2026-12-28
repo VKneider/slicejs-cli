@@ -14,6 +14,7 @@ import traverse from '@babel/traverse';
 import { validateComponentProps, parseComponentsRegistry } from '../types/types.js';
 import { describeSyntaxError, findUnresolvedRelativeImports } from './SourceDiagnostics.js';
 import { getComponentsJsPath, getConfigPath } from './PathHelper.js';
+import { checkDuplicateComponentNames } from './audit/projectRules.js';
 
 const REGISTRY_CATEGORIES = new Set(['Visual', 'Service']);
 
@@ -240,6 +241,13 @@ export async function validateProject({ projectRoot, skipComponents = false, inc
       message: registry.error,
       fix: 'Regenerate src/Components/components.js with "slice component list".'
     });
+  }
+
+  if (config) {
+    const duplicateFindings = await checkDuplicateComponentNames({ projectRoot, config });
+    if (duplicateFindings.length > 0) {
+      components.sourceErrors.push(...duplicateFindings);
+    }
   }
 
   const routes = await validateRoutes({ projectRoot, registeredNames: registry.names });

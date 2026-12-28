@@ -99,6 +99,47 @@ describe('component list (registry regeneration)', () => {
       assert.equal(json.AppShell, 'AppComponents');
     });
   });
+
+  test('fails without overwriting components.js when a component name exists in two categories', async () => {
+    await withTestProject(async (root) => {
+      createComponent('Card', 'Visual');
+      assert.equal(listComponentsReal({ quiet: true }), true);
+
+      const registryPath = path.join(root, 'src', 'Components', 'components.js');
+      const before = await fs.readFile(registryPath, 'utf8');
+
+      // Add a second configured category containing a duplicate "Card" folder
+      const cfgPath = path.join(root, 'src', 'sliceConfig.json');
+      const cfg = await fs.readJson(cfgPath);
+      cfg.paths.components.ChartsVisual = { path: '/Components/Charts/Visual', type: 'Visual' };
+      await fs.writeJson(cfgPath, cfg, { spaces: 2 });
+
+      const dupDir = path.join(root, 'src', 'Components', 'Charts', 'Visual', 'Card');
+      await fs.ensureDir(dupDir);
+      await fs.writeFile(path.join(dupDir, 'Card.js'), 'export default class Card {}\n');
+
+      const out = [];
+      const origLog = console.log;
+      const origErr = console.error;
+      const origExit = process.exitCode;
+      console.log = (...a) => out.push(a.join(' '));
+      console.error = (...a) => out.push(a.join(' '));
+      let ok;
+      try {
+        ok = listComponentsReal({ json: true });
+      } finally {
+        console.log = origLog;
+        console.error = origErr;
+        process.exitCode = origExit;
+      }
+
+      assert.equal(ok, false, 'listComponents must fail on duplicate component names');
+      assert.match(out.join('\n'), /component\.duplicate-name/);
+      assert.match(out.join('\n'), /ChartsVisual/);
+      const after = await fs.readFile(registryPath, 'utf8');
+      assert.equal(after, before, 'components.js must not be overwritten with ambiguous last-write-wins mapping');
+    });
+  });
 });
 
 describe('slice component delete via CLI (full command path)', () => {

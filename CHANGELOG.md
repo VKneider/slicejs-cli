@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Duplicate component name detection across categories (`component.duplicate-name`):**
+  - `slice doctor` and `slice build` now emit a blocking error when the same component folder name exists in two or more categories configured under `paths.components` in `src/sliceConfig.json` (instead of letting the later category silently overwrite the earlier one in `components.js`).
+  - `slice component list` refuses to overwrite `src/Components/components.js` when duplicates are detected and prints actionable remediation (rename with a domain prefix or delete the duplicate to reuse the host app component).
+  - Registered `component.duplicate-name` in `commands/doctor/ruleCatalog.js` (`slice doctor rules` & `slice doctor explain component.duplicate-name`).
+
 ## [4.10.0] - 2026-12-26
 
 ### Added

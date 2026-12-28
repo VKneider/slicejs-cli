@@ -19,6 +19,82 @@ const AUTO_DECLARED_EVENTS = new Set([
 const IGNORED_COMPONENT_SUBDIRS = new Set(['shared', '.git', 'node_modules']);
 
 /**
+ * Synchronous detector for duplicate component directory names across distinct
+ * categories configured in `sliceConfig.json` (`paths.components`).
+ * Shared by both `slice component list` and `checkDuplicateComponentNames`.
+ *
+ * @returns {Array<{ name: string, locations: Array<{ category: string, relDir: string, absDir: string }> }>}
+ */
+export function findDuplicateComponents({ projectRoot, config }) {
+  const categories = config?.paths?.components;
+  if (!projectRoot || !categories || typeof categories !== 'object') return [];
+
+  const seenCategoryDirs = new Set();
+  const byName = new Map();
+
+  for (const [category, meta] of Object.entries(categories)) {
+    const rawPath = typeof meta === 'string' ? meta : meta?.path;
+    if (!rawPath) continue;
+    const clean = rawPath.replace(/^[/\\]+/, '');
+    const categoryDir = path.resolve(projectRoot, 'src', clean);
+    if (seenCategoryDirs.has(categoryDir)) continue;
+    seenCategoryDirs.add(categoryDir);
+
+    if (!fs.existsSync(categoryDir)) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(categoryDir, { withFileTypes: true });
+    } catch {
+      /* intentional: unreadable category directory reported by missing/permission checks */
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name.startsWith('.') || IGNORED_COMPONENT_SUBDIRS.has(entry.name)) continue;
+
+      const absDir = path.join(categoryDir, entry.name);
+      const relDir = path.relative(projectRoot, absDir).replace(/\\/g, '/');
+      if (!byName.has(entry.name)) byName.set(entry.name, []);
+      byName.get(entry.name).push({ category, relDir, absDir });
+    }
+  }
+
+  const duplicates = [];
+  for (const [name, locations] of byName.entries()) {
+    if (locations.length > 1) {
+      duplicates.push({ name, locations });
+    }
+  }
+  return duplicates.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Rule: `component.duplicate-name`
+ * Blocking error whenever the same component name exists in two or more
+ * configured categories in `sliceConfig.json`.
+ */
+export async function checkDuplicateComponentNames({ projectRoot, config }) {
+  const duplicates = findDuplicateComponents({ projectRoot, config });
+  return duplicates.map((dup) => {
+    const [primary, secondary] = dup.locations;
+    const locationsText = dup.locations.map((l) => `${l.category} (${l.relDir})`).join(', ');
+    const prefixHint = secondary.category.replace(/(?:Visual|Service)$/, '') || secondary.category;
+    const suggestedName = `${prefixHint}${dup.name}`;
+    return {
+      severity: 'error',
+      code: 'component.duplicate-name',
+      file: secondary.relDir,
+      line: null,
+      component: dup.name,
+      prop: null,
+      message: `component "${dup.name}" exists in multiple categories (${locationsText}); the later category silently overwrites the earlier one in components.js.`,
+      fix: `Rename the custom/library component with a domain prefix (e.g. "${suggestedName}"), or delete the duplicate at "${secondary.relDir}" to reuse "${dup.name}" from ${primary.category}, then run "slice component list".`
+    };
+  });
+}
+
+/**
  * Rule: `registry.orphan-folder`
  * Detects directories under `src/Components/` that are not mapped to any
  * category in `sliceConfig.json` (`paths.components`).

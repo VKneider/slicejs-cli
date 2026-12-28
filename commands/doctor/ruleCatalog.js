@@ -166,6 +166,17 @@ const INITIAL_RULES = [
     docsId: 'slice-config'
   },
   {
+    code: 'component.duplicate-name',
+    category: 'registry',
+    severity: 'error',
+    blocksBuild: true,
+    fixable: false,
+    summary: 'Component name exists in more than one configured category folder.',
+    why: 'Slice resolves components through a flat components.js map and global customElements registry; duplicate names across categories cause the later category to silently overwrite the earlier one.',
+    fixCommand: 'Rename the custom/library component with a domain prefix (e.g. ChartButton) or remove the duplicate to reuse the host app component, then run "slice component list".',
+    docsId: 'getting-started/project-anatomy'
+  },
+  {
     code: 'component.missing-category-dir',
     category: 'registry',
     severity: 'error',

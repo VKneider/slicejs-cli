@@ -25,6 +25,7 @@ import {
 } from '../commands/utils/audit/cssHtmlRules.js';
 import {
   checkOrphanComponentFolders,
+  checkDuplicateComponentNames,
   checkUndeclaredEvents,
   checkExpress5SendFile,
   checkSkillVersionDrift,
@@ -616,6 +617,45 @@ customElements.define('slice-home-view', HomeView);
       const payload = JSON.parse(fixRun.stdout);
       assert.equal(payload.fixReport.applied.length, 1);
       assert.equal(payload.findings.some((f) => f.code === 'route.colon-param'), false);
+    }, { visualComponents: ['Button'] });
+  });
+
+  it('checkDuplicateComponentNames flags collisions across categories and registers rule in RULE_CATALOG', async () => {
+    const rule = getRule('component.duplicate-name');
+    assert.ok(rule, 'component.duplicate-name must exist in RULE_CATALOG');
+    assert.equal(rule.severity, 'error');
+    assert.equal(rule.blocksBuild, true);
+
+    await withTestProject(async (root) => {
+      const cfg = await fs.readJson(path.join(root, 'src', 'sliceConfig.json'));
+      // Clean project -> zero duplicate findings
+      const clean = await checkDuplicateComponentNames({ projectRoot: root, config: cfg });
+      assert.deepEqual(clean, []);
+
+      // Two categories pointing to the exact same path -> not a duplicate
+      const samePathCfg = structuredClone(cfg);
+      samePathCfg.paths.components.VisualAlias = { path: '/Components/Visual', type: 'Visual' };
+      const samePath = await checkDuplicateComponentNames({ projectRoot: root, config: samePathCfg });
+      assert.deepEqual(samePath, []);
+
+      // Distinct library category also declaring Button -> blocking error naming both categories
+      const dupCfg = structuredClone(cfg);
+      dupCfg.paths.components.ChartsVisual = { path: '/Components/Charts/Visual', type: 'Visual' };
+      const dupDir = path.join(root, 'src', 'Components', 'Charts', 'Visual', 'Button');
+      await fs.ensureDir(dupDir);
+      await fs.writeFile(path.join(dupDir, 'Button.js'), 'export default class Button {}\n');
+      // Dotfiles and shared helper folders must be ignored
+      await fs.ensureDir(path.join(root, 'src', 'Components', 'Visual', 'shared'));
+      await fs.ensureDir(path.join(root, 'src', 'Components', 'Charts', 'Visual', 'shared'));
+
+      const findings = await checkDuplicateComponentNames({ projectRoot: root, config: dupCfg });
+      assert.equal(findings.length, 1);
+      assert.equal(findings[0].code, 'component.duplicate-name');
+      assert.equal(findings[0].severity, 'error');
+      assert.equal(findings[0].component, 'Button');
+      assert.match(findings[0].message, /Visual/);
+      assert.match(findings[0].message, /ChartsVisual/);
+      assert.match(findings[0].fix, /prefix|rename|reuse/i);
     }, { visualComponents: ['Button'] });
   });
 });

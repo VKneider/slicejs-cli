@@ -2,8 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import chalk from 'chalk';
 import Print from '../Print.js';
-import { getSrcPath, getComponentsJsPath, getConfigPath } from '../utils/PathHelper.js';
+import { getProjectRoot, getSrcPath, getComponentsJsPath, getConfigPath } from '../utils/PathHelper.js';
 import { reportAgenticError } from '../utils/DiagnosticReporter.js';
+import { findDuplicateComponents } from '../utils/audit/projectRules.js';
+
+const IGNORED_COMPONENT_SUBDIRS = new Set(['shared', '.git', 'node_modules']);
 
 /**
  * Loads configuration from sliceConfig.json
@@ -73,6 +76,7 @@ const scanComponentsFromConfig = (config) => {
       const cleanPath = meta?.path ? meta.path.replace(/^[/\\]+/, '') : '';
       const fullPath = getSrcPath(import.meta.url, cleanPath);
       for (const entry of listDirectories(fullPath)) {
+         if (entry.startsWith('.') || IGNORED_COMPONENT_SUBDIRS.has(entry)) continue;
          const componentPath = path.join(fullPath, entry);
          if (fs.existsSync(componentPath) && fs.statSync(componentPath).isDirectory()) {
             components.set(entry, { category, files: countFiles(componentPath) });
@@ -213,6 +217,27 @@ function listComponentsReal(options = {}) {
             file: loaded.error.file,
             message: loaded.error.message,
             fix: loaded.error.fix,
+            json: Boolean(options.json)
+         });
+      }
+
+      const projectRoot = getProjectRoot(import.meta.url);
+      const duplicates = findDuplicateComponents({ projectRoot, config: loaded.config });
+      if (duplicates.length > 0) {
+         const first = duplicates[0];
+         const [primary, secondary] = first.locations;
+         const summary = duplicates
+            .map((d) => `"${d.name}" (${d.locations.map((l) => `${l.category}: ${l.relDir}`).join(' vs ')})`)
+            .join('; ');
+         const prefixHint = secondary.category.replace(/(?:Visual|Service)$/, '') || secondary.category;
+         return reportAgenticError({
+            command: 'slice component list',
+            code: 'component.duplicate-name',
+            component: first.name,
+            file: secondary.relDir,
+            message: `Duplicate component name(s) detected across categories: ${summary}. Refusing to overwrite src/Components/components.js with an ambiguous mapping.`,
+            fix: `Rename the custom/library component with a domain prefix (e.g. "${prefixHint}${first.name}"), or delete "${secondary.relDir}" to reuse "${first.name}" from ${primary.category}, then re-run "slice component list".`,
+            details: { duplicates },
             json: Boolean(options.json)
          });
       }

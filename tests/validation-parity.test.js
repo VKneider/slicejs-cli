@@ -79,6 +79,30 @@ describe('doctor and build classify components the same way', () => {
     }, { visualComponents: ['Widget'] });
   });
 
+  test('duplicate component name across categories blocks the build and fails doctor', async () => {
+    await withTestProject(async (root) => {
+      await cleanRoutes(root);
+      const cfgPath = path.join(root, 'src', 'sliceConfig.json');
+      const cfg = await fs.readJson(cfgPath);
+      cfg.paths.components.ChartsVisual = { path: '/Components/Charts/Visual', type: 'Visual' };
+      await fs.writeJson(cfgPath, cfg, { spaces: 2 });
+
+      const dupDir = path.join(root, 'src', 'Components', 'Charts', 'Visual', 'Widget');
+      await fs.ensureDir(dupDir);
+      await fs.writeFile(path.join(dupDir, 'Widget.js'), 'export default class Widget {}\n');
+
+      const { blocking, row } = await verdicts(root);
+      const dup = blocking.find((issue) => issue.code === 'component.duplicate-name');
+      assert.ok(dup, 'expected blocking component.duplicate-name finding');
+      assert.equal(dup.component, 'Widget');
+      assert.match(dup.message, /Visual/);
+      assert.match(dup.message, /ChartsVisual/);
+      assert.equal(row.pass, undefined);
+      assert.equal(row.warn, undefined);
+      assert.match(row.message, /block "slice build"/);
+    }, { visualComponents: ['Widget'] });
+  });
+
   test('a prop definition error blocks the build and fails doctor', async () => {
     await withTestProject(async (root) => {
       await fs.writeFile(
