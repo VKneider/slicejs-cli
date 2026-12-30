@@ -2,6 +2,7 @@
   <img src="./assets/Slice.js-logo.svg" alt="Slice.js logo" width="150" />
   <h1>Slice.js CLI</h1>
   <p>Command-line client for building web applications with the Slice.js framework</p>
+  <p>By <a href="https://vkneider.dev"><strong>Victor Kneider</strong> (vkneider.dev)</a></p>
   <p>
     <a href="https://slicejs.com/Documentation/CLI"><strong>Explore the docs »</strong></a>
     <br />
@@ -256,8 +257,13 @@ We welcome contributions. Please review the guidelines in [CODE_OF_CONDUCT.md](C
 
 Distributed under the ISC License. See `LICENSE` for more information.
 
+## Author
+
+Created and maintained by [Victor Kneider](https://vkneider.dev) (`vkneider.dev`).
+
 ## Links
 
+- Author: https://vkneider.dev
 - Documentation: https://slicejs.com/Documentation/CLI
 - GitHub: https://github.com/VKneider/slicejs-cli
 - npm: https://www.npmjs.com/package/slicejs-cli
